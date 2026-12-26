@@ -35,6 +35,12 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
 
 4. Present these candidates to the user, in order of severity.
 
+5. When applying approved edits in a `sandy-stack` setup, route each change to its owning repository (check `~/.config/sandy-stack/profile.toml` for active overlays):
+   - Generic, reusable rules, skills, agents, policy, or tools go in `sandy-stack`.
+   - Domain-, work-, or machine-specific rules, skills, agents, policy, or tools go in the matching overlay repository.
+   - Verify, commit, and push each modified repository separately (`bin/sandy-stack verify` in `sandy-stack`).
+   - Run `bin/sandy-stack sync --profile ~/.config/sandy-stack/profile.toml --apply` so all harnesses load the updated composed release.
+
 ## Reference
 
 ### Implementation vs Review
