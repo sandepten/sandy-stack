@@ -7,7 +7,7 @@ Most skills under `skills/` are vendored from six upstream packs:
 - `https://github.com/mattpocock/skills`
 - `https://github.com/DietrichGebert/ponytail`
 - `https://github.com/t3dotgg/tstack` (`catch-up` and `leaving-pr-comments` only)
-- `https://github.com/googleworkspace/cli` (`skills/`, 95 skills from v0.22.5 / `a03c82b`, vendored unchanged)
+- `https://github.com/googleworkspace/cli` (`skills/`, 69 skills kept from v0.22.5 / `a03c82b`; dropped admin-reports, chat, classroom, keep, events, modelarmor, shared-drive, and chat-dependent/admin personas)
 
 A refresh imports upstream first, then re-applies the patches below. Check this list before and after every refresh so local patches are not silently overwritten.
 
