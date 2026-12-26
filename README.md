@@ -7,7 +7,8 @@ Machine-specific and work-specific context never lives here. It lives in separat
 ## Quick start
 
 ```bash
-# 1. Verify the base repository (skills, rules, anchors, secrets)
+# 1. Enable the tracked pre-commit hook and verify the base repository
+git config core.hooksPath .githooks
 bin/sandy-stack verify
 
 # 2. Scaffold a machine or work overlay in a separate folder/repo

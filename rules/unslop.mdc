@@ -11,10 +11,10 @@ Apply to all communication, documentation, and code explanations.
 
 ## Rules
 
-- **Cut AI vocabulary:** Avoid words like *additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), pivotal, showcase, tapestry (abstract), testament, underscore, vibrant*. Use plain, direct words.
-- **No em dashes:** Avoid em dashes entirely. Use periods or commas only.
+- **Cut AI vocabulary:** Avoid words like *additionally, crucial, delve, enduring, enhance, fostering, garner, interplay, intricate, landscape (abstract), pivotal, showcase, tapestry (abstract), testament, underscore, vibrant*. Avoid "Not just X, but Y", superficial `-ing` clauses ("highlighting...", "ensuring..."), and fancy substitutes for "is" or "has". Use plain, direct words.
+- **No em dashes or dash substitutes:** Avoid em dashes, en dashes, and hyphens-as-dashes. Use periods or commas only. Use straight quotes, not curly quotes. Colons belong before lists or code blocks, not mid-sentence.
 - **No chatbot fluff or sycophancy:** Cut "I hope this helps!", "Let me know if...", "Of course!", "Certainly!", "Great question!". Get straight to the point.
-- **Concrete mechanisms over feelings:** Say what it does or give exact numbers, not how it feels. Use active voice and strong verbs.
-- **Plain words over jargon:** "use" not "utilize"/"leverage", "help" not "facilitate", "many" not "numerous", "if" not "in the event that".
+- **Concrete mechanisms over feelings:** Say what it does or give exact numbers, not how it feels. Use active voice and strong verbs. Cut abstract metaphor nouns (*substrate, wedge, vector, locus, vantage, nexus, bedrock, scaffolding, modality, paradigm, gold-plating, ratchet, endgame, north star, flywheel*).
+- **Plain words over jargon:** "use" not "utilize"/"leverage", "help" not "facilitate", "many" not "numerous", "if" not "in the event that", "to" not "in order to", "because" not "due to the fact that".
 - **Formatting discipline:** No boldface overuse, no inline-header lists that restate the bolded label, use sentence case for headings, no decorative emojis.
 - **Add soul:** Have opinions, vary sentence length and rhythm, acknowledge real-world complexity, and be specific.

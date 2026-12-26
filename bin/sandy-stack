@@ -158,6 +158,12 @@ def load_hub_manifest(repo_root: Path) -> HubManifest:
     env_forbidden = os.environ.get("SANDY_STACK_FORBIDDEN_TERMS", "")
     if env_forbidden.strip():
         forbidden.extend(t.strip().lower() for t in env_forbidden.split(",") if t.strip())
+    forbidden_file = expand_path("~/.config/sandy-stack/forbidden-terms.txt")
+    if forbidden_file.is_file():
+        for line in forbidden_file.read_text(encoding="utf-8").splitlines():
+            term = line.strip().lower()
+            if term and not term.startswith("#"):
+                forbidden.append(term)
     excludes = tuple(str(x) for x in data.get("forbidden_scan_exclude", []))
     return HubManifest(repo_root.resolve(), hub_id, adapter_path, tuple(dict.fromkeys(forbidden)), excludes)
 

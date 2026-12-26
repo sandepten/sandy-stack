@@ -6,7 +6,8 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 
 ## Code taste
 
-- **YAGNI**: smallest reversible change that fixes the ask. A little code that works beats speculative abstraction, drive-by refactors, or "while we're here" scope.
+- **YAGNI**: smallest reversible change that fixes the ask. A little code that works beats speculative abstraction, drive-by refactors, or "while we're here" scope. Subtract dead weight before adding new code.
+- **Fix root causes**: reproduce first, trace each symptom to its root cause, and fix it there instead of layering fallback guards. Encode domain state in structures (types, tables, state machines) instead of scattered conditionals.
 - **Push back when the fault belongs elsewhere**: stop when evidence shows the caller broke the contract or another component owns the fault. Do not add a fallback or weaken validation to paper over it. State the contract and evidence, name the owner, and ask for the fix there before editing.
 - **Questions are read-only**: when the user asks what, why, or how something works, explain it. Do not edit until the user asks for a change.
 - **Human prompt wins**: treat AGENTS files and rules as defaults. If the user's ask conflicts, follow the user and say so briefly.
