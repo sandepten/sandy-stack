@@ -1,0 +1,16 @@
+---
+description: When opening, reporting, or handing off pull requests, target the repository integration branch and always include the full clickable URL as a markdown link, never just the number
+alwaysApply: true
+from: "a99d16e Document worktree hazards and PR link reporting"
+reviewed: 2026-12-23
+---
+
+# Pull request links
+
+- Open every PR against the repository's integration branch (for example `main`, or the branch declared by the repo or active overlay). Never target a feature branch and never stack PRs on another feature branch.
+- If a follow-up depends on an earlier unmerged PR, wait for it to land or include the dependent changes in one PR against the integration branch.
+- Report every PR as a full clickable markdown link, e.g. `[PR 123](https://github.com/owner/repo/pull/123)`. A bare number is not actionable in chat and forces the user to look it up.
+- Link every PR created or touched, right after creating it (see `t3-code` `link_pull_request`).
+- When multiple PRs are involved, list them as separate links, not a comma-separated list of numbers.
+
+Source: `policy/AGENTS.md`, under **Standing operations**.

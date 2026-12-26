@@ -1,0 +1,58 @@
+schema = "sandy-stack.adapters.v1"
+
+[release]
+root = "releases"
+current = "releases/current"
+
+[policy]
+shared_target = "~/AGENTS.md"
+
+[skills]
+root = "~/.agents/skills"
+
+[harnesses.cursor]
+root = "~/.cursor"
+skills_target = "~/.cursor/skills"
+policy_format = "none"
+rules_target = "~/.cursor/rules"
+agents_target = "~/.cursor/agents"
+
+[harnesses.claude]
+root = "~/.claude"
+skills_target = "~/.claude/skills"
+policy_format = "generated-pointer"
+policy_target = "~/.claude/CLAUDE.md"
+rules_target = "~/.claude/rules"
+agents_target = "~/.claude/agents"
+
+[harnesses.opencode]
+root = "~/.config/opencode"
+skills_target = "~/.config/opencode/skills"
+# OpenCode loads ~/.config/opencode/AGENTS.md and walks up to $HOME.
+# Leaving this as none avoids loading ~/AGENTS.md twice.
+policy_format = "none"
+rules_target = ""
+agents_target = "~/.config/opencode/agents"
+plugins_target = "~/.config/opencode/plugins"
+
+[harnesses.codex]
+root = "~/.codex"
+skills_target = ""
+policy_format = "shared"
+rules_target = ""
+agents_target = ""
+
+[harnesses.gemini]
+root = "~/.gemini"
+skills_target = ""
+policy_format = "shared"
+rules_target = ""
+agents_target = ""
+
+[harnesses.t3]
+root = "~/.t3"
+skills_target = "~/.t3/skills"
+# T3 reads ~/AGENTS.md through its own pointer.
+policy_format = "none"
+rules_target = ""
+agents_target = ""

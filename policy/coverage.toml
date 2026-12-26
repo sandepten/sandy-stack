@@ -1,0 +1,23 @@
+schema = "sandy-stack.rule-coverage.v1"
+
+# Every rule in rules/ must declare an anchor substring in policy/AGENTS.md
+# so the rule still survives on harnesses without a native rules loader.
+# Use `exempt` for pure configuration files.
+
+[rules."code-taste"]
+anchor = "**YAGNI**: smallest reversible change"
+
+[rules."pr-links"]
+anchor = "full clickable URL"
+
+[rules."pr-review-after-create"]
+anchor = "Run one independent review after creating a PR"
+
+[rules."pstack-models"]
+exempt = "pstack reads this file by path. It is configuration, not a standing instruction."
+
+[rules."t3-subagents"]
+anchor = "use `delegate_task` instead of native subagent calls"
+
+[rules."unslop"]
+anchor = "Cut AI tells and em dashes"

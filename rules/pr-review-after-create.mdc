@@ -1,0 +1,22 @@
+---
+description: Run one independent /ponytail-review after creating a pull request
+alwaysApply: true
+from: "945e9a9 Add one independent review after PR creation"
+reviewed: 2026-11-22
+---
+
+# Post-creation PR review
+
+After creating a pull request, run exactly one fresh review subagent before handing back the work. The reviewer always runs `/ponytail-review`: its first instruction is to read `skills/ponytail-review/SKILL.md` in full, then follow that skill as the review procedure and report findings in its format. Do not substitute a generic review or another review skill.
+
+Give the reviewer only:
+
+- the exact original problem statement, including later user requirements;
+- when that statement references a thread, its full `t3-thread://` link, so the reviewer can read the RCA instead of reconstructing it from git;
+- the path `skills/ponytail-review/SKILL.md` and the instruction to read it in full first;
+- the pull request URL, repository, branch, and target branch;
+- the pull request diff and the files needed to inspect it.
+
+Do not provide implementation summaries, prior agent reports, design discussion, or unrelated conversation context. Run the review on the `review` role target from `tools/opencode/delegation-guard/models.ts` per `rules/t3-subagents.mdc`; reasoning never steps down. The review must independently decide whether the change satisfies the exact problem statement and must report all findings in one response.
+
+If the reviewer finds issues, address all valid findings in one fix round, run the required checks, and push the update. Do not start another review round. If the reviewer finds no issues, proceed. Treat invalid or out-of-scope findings as dismissed with a brief reason.

@@ -1,0 +1,12 @@
+schema = "sandy-stack.profile.v1"
+id = "example-machine"
+state_root = "~/.local/state/sandy-stack"
+
+# Add one or more overlay directories to inject machine-specific or work-specific context.
+overlays = []
+
+# Harnesses from adapters.toml to link on this machine.
+enabled_harnesses = ["opencode", "t3", "claude", "gemini"]
+
+# Extra symlink targets pointing to the composed AGENTS.md (e.g. ["~/GEMINI.md"]).
+extra_policy_links = []

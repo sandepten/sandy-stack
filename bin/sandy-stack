@@ -1,0 +1,992 @@
+#!/usr/bin/env python3
+"""sandy-stack: idempotent base + overlay composer and adapter sync CLI."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import tomllib
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+MANIFEST_SCHEMA = "sandy-stack.manifest.v1"
+OVERLAY_SCHEMA = "sandy-stack.overlay.v1"
+PROFILE_SCHEMA = "sandy-stack.profile.v1"
+ADAPTERS_SCHEMA = "sandy-stack.adapters.v1"
+COVERAGE_SCHEMA = "sandy-stack.rule-coverage.v1"
+COLLISIONS_SCHEMA = "sandy-stack.skill-collisions.v1"
+RELEASE_SCHEMA = "sandy-stack.release.v1"
+
+SKILL_INDEX_REL = "docs/SKILLS.md"
+RULE_COVERAGE_REL = "policy/coverage.toml"
+SKILL_COLLISIONS_REL = "skills/collisions.toml"
+MANIFEST_REL = "hub.toml"
+OVERLAY_REL = "overlay.toml"
+KEEP_RELEASES = 5
+
+CREDENTIAL_PATTERNS = (
+    re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
+    re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    re.compile(r"glpat-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
+    re.compile(r"://[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"DefaultEndpoints" r"Protocol=.*AccountKey=", re.IGNORECASE),
+)
+
+IGNORE_DIRS = {
+    ".git",
+    ".cache",
+    ".scratch",
+    "__pycache__",
+    "node_modules",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "releases",
+}
+
+BINARY_SUFFIXES = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".xlsx",
+    ".zip", ".jar", ".class", ".woff", ".woff2", ".ttf", ".ico", ".mp4", ".mov",
+}
+
+
+class HubError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class HubManifest:
+    root: Path
+    id: str
+    adapter_config: Path
+    forbidden_terms: tuple[str, ...]
+    forbidden_scan_exclude: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class OverlayManifest:
+    root: Path
+    id: str
+    policy: str | None
+    rules_dir: str | None
+    agents_dir: str | None
+    skills_dir: str | None
+    guides_dir: str | None
+    docs_dir: str | None
+    tools_dir: str | None
+    plugins_dir: str | None
+    extra_dirs: tuple[str, ...]
+    overrides: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Profile:
+    id: str
+    state_root: Path
+    overlays: tuple[Path, ...]
+    enabled_harnesses: tuple[str, ...] | None
+    extra_policy_links: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class SkillEntry:
+    name: str
+    path: Path
+    description: str
+    model_visible: bool
+
+
+@dataclass
+class PlannedAction:
+    kind: str  # link | unchanged | prune | adopt | collision | write-pointer
+    target: Path
+    source: Path | None = None
+    content: str | None = None
+    detail: str = ""
+
+
+def read_toml(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        raise HubError(f"missing TOML file: {path}")
+    try:
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise HubError(f"invalid TOML in {path}: {exc}") from exc
+
+
+def require_rel_path(value: str, base: Path, label: str) -> Path:
+    p = Path(value)
+    if not value.strip() or p.is_absolute() or ".." in p.parts:
+        raise HubError(f"{label} must be a relative path without '..': {value!r}")
+    resolved = (base / p).resolve()
+    try:
+        resolved.relative_to(base.resolve())
+    except ValueError as exc:
+        raise HubError(f"{label} escapes {base}: {value!r}") from exc
+    return resolved
+
+
+def expand_path(value: str, relative_to: Path | None = None) -> Path:
+    p = Path(os.path.expanduser(value))
+    if not p.is_absolute() and relative_to is not None:
+        return (relative_to / p).resolve()
+    return p
+
+
+def load_hub_manifest(repo_root: Path) -> HubManifest:
+    data = read_toml(repo_root / MANIFEST_REL)
+    if data.get("schema") != MANIFEST_SCHEMA:
+        raise HubError(f"unsupported hub schema in {repo_root / MANIFEST_REL}")
+    hub_id = str(data.get("id", "")).strip()
+    if not hub_id:
+        raise HubError("hub.toml requires non-empty id")
+    adapter_rel = str(data.get("adapter_config", "adapters.toml"))
+    adapter_path = require_rel_path(adapter_rel, repo_root, "adapter_config")
+    forbidden = [str(x).lower() for x in data.get("forbidden_terms", [])]
+    env_forbidden = os.environ.get("SANDY_STACK_FORBIDDEN_TERMS", "")
+    if env_forbidden.strip():
+        forbidden.extend(t.strip().lower() for t in env_forbidden.split(",") if t.strip())
+    excludes = tuple(str(x) for x in data.get("forbidden_scan_exclude", []))
+    return HubManifest(repo_root.resolve(), hub_id, adapter_path, tuple(dict.fromkeys(forbidden)), excludes)
+
+
+def load_overlay(overlay_dir: Path) -> OverlayManifest:
+    root = overlay_dir.resolve()
+    data = read_toml(root / OVERLAY_REL)
+    if data.get("schema") != OVERLAY_SCHEMA:
+        raise HubError(f"unsupported overlay schema in {root / OVERLAY_REL}")
+    ov_id = str(data.get("id", "")).strip()
+    if not ov_id:
+        raise HubError(f"{root / OVERLAY_REL} requires non-empty id")
+
+    def opt_rel(key: str) -> str | None:
+        val = data.get(key)
+        if val is None or val == "":
+            return None
+        val_s = str(val)
+        require_rel_path(val_s, root, f"overlay.{ov_id}.{key}")
+        return val_s
+
+    extra_raw = data.get("extra_dirs", [])
+    if not isinstance(extra_raw, list):
+        raise HubError(f"overlay.{ov_id}.extra_dirs must be a list")
+    extra_dirs: list[str] = []
+    for item in extra_raw:
+        s = str(item)
+        require_rel_path(s, root, f"overlay.{ov_id}.extra_dirs")
+        extra_dirs.append(s)
+
+    overrides_raw = data.get("overrides", [])
+    if not isinstance(overrides_raw, list):
+        raise HubError(f"overlay.{ov_id}.overrides must be a list")
+    overrides = frozenset(str(x).strip("/") for x in overrides_raw if str(x).strip())
+
+    return OverlayManifest(
+        root=root,
+        id=ov_id,
+        policy=opt_rel("policy"),
+        rules_dir=opt_rel("rules_dir"),
+        agents_dir=opt_rel("agents_dir"),
+        skills_dir=opt_rel("skills_dir"),
+        guides_dir=opt_rel("guides_dir"),
+        docs_dir=opt_rel("docs_dir"),
+        tools_dir=opt_rel("tools_dir"),
+        plugins_dir=opt_rel("plugins_dir"),
+        extra_dirs=tuple(extra_dirs),
+        overrides=overrides,
+    )
+
+
+def load_profile(profile_path: Path) -> Profile:
+    path = profile_path.resolve()
+    data = read_toml(path)
+    if data.get("schema") != PROFILE_SCHEMA:
+        raise HubError(f"unsupported profile schema in {path}")
+    prof_id = str(data.get("id", "")).strip()
+    if not prof_id:
+        raise HubError(f"{path} requires non-empty id")
+    state_raw = str(data.get("state_root", "~/.local/state/sandy-stack"))
+    state_root = expand_path(state_raw)
+    overlays = tuple(expand_path(str(x), path.parent) for x in data.get("overlays", []))
+    harnesses_raw = data.get("enabled_harnesses")
+    enabled_harnesses = None if harnesses_raw is None else tuple(str(x) for x in harnesses_raw)
+    extra_policy_links = tuple(expand_path(str(x)) for x in data.get("extra_policy_links", []))
+    return Profile(prof_id, state_root, overlays, enabled_harnesses, extra_policy_links)
+
+
+def load_adapters(path: Path) -> dict[str, Any]:
+    data = read_toml(path)
+    if data.get("schema") != ADAPTERS_SCHEMA:
+        raise HubError(f"unsupported adapters schema in {path}")
+    if "harnesses" not in data or not isinstance(data["harnesses"], dict):
+        raise HubError(f"{path} missing [harnesses]")
+    return data
+
+
+def parse_frontmatter(text: str) -> dict[str, str]:
+    match = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, re.DOTALL)
+    if not match:
+        return {}
+    values: dict[str, str] = {}
+    lines = match.group(1).splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#") or line[0] in (" ", "\t") or ":" not in line:
+            continue
+        key, raw = line.split(":", 1)
+        key = key.strip()
+        raw = raw.strip()
+        if raw in {">", "|", ">-", "|-"}:
+            block: list[str] = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][0] in (" ", "\t")):
+                block.append(lines[i].strip())
+                i += 1
+            joiner = "\n" if raw.startswith("|") else " "
+            values[key] = joiner.join(part for part in block if part)
+        elif raw:
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+                raw = raw[1:-1]
+            values[key] = raw
+        else:
+            values[key] = ""
+    return values
+
+
+def collect_skills(root: Path) -> tuple[SkillEntry, ...]:
+    skills_dir = root / "skills"
+    if not skills_dir.is_dir():
+        return ()
+    entries: list[SkillEntry] = []
+    for child in sorted(skills_dir.iterdir()):
+        skill_md = child / "SKILL.md"
+        if not child.is_dir() or not skill_md.is_file():
+            continue
+        fm = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+        hidden = fm.get("disable-model-invocation", "").strip().lower() == "true"
+        desc = " ".join(fm.get("description", "").split())
+        entries.append(SkillEntry(child.name, skill_md, desc, not hidden))
+    return tuple(entries)
+
+
+def render_skill_index(entries: tuple[SkillEntry, ...]) -> str:
+    visible = sum(1 for e in entries if e.model_visible)
+    lines = [
+        "# Skill index",
+        "",
+        "Generated by `bin/sandy-stack skills-index --write`. Do not edit by hand.",
+        "",
+        f"{len(entries)} skills: {visible} model-invocable, {len(entries) - visible} slash-only.",
+        "",
+        "| Skill | Invocation | Purpose |",
+        "| --- | --- | --- |",
+    ]
+    for e in entries:
+        inv = "model" if e.model_visible else "slash"
+        purpose = " ".join(e.description.split()).split(". ")[0].rstrip(".").replace("|", "\\|")
+        if len(purpose) > 110:
+            purpose = purpose[:107].rstrip() + "..."
+        lines.append(f"| `{e.name}` | {inv} | {purpose} |")
+    return "\n".join(lines) + "\n"
+
+
+def dir_digest(root: Path, exclude_names: set[str] | None = None) -> str:
+    excludes = exclude_names or set()
+    h = hashlib.sha256()
+    paths: list[Path] = []
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+        cur_p = Path(cur)
+        for name in sorted(files):
+            p = cur_p / name
+            rel = p.relative_to(root).as_posix()
+            if rel in excludes or name in excludes:
+                continue
+            paths.append(p)
+    for p in sorted(paths, key=lambda x: x.relative_to(root).as_posix()):
+        rel = p.relative_to(root).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        if p.is_symlink():
+            h.update(b"L\0")
+            h.update(os.readlink(p).encode("utf-8"))
+        else:
+            mode = stat.S_IMODE(p.lstat().st_mode)
+            h.update(f"F:{mode:o}\0".encode("utf-8"))
+            h.update(p.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def is_excluded(rel: str, excludes: tuple[str, ...]) -> bool:
+    for ex in excludes:
+        if rel == ex or rel.startswith(ex.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def verify_base(hub: HubManifest) -> list[str]:
+    findings: list[str] = []
+    root = hub.root
+
+    # 1. Policy exists
+    policy_path = root / "policy/AGENTS.md"
+    if not policy_path.is_file():
+        findings.append("missing policy/AGENTS.md")
+        policy_text = ""
+    else:
+        policy_text = policy_path.read_text(encoding="utf-8")
+
+    # 2. Adapter config parses
+    try:
+        load_adapters(hub.adapter_config)
+    except HubError as exc:
+        findings.append(str(exc))
+
+    # 3. Rule coverage anchors
+    cov_path = root / RULE_COVERAGE_REL
+    if not cov_path.is_file():
+        findings.append(f"missing {RULE_COVERAGE_REL}")
+    else:
+        cov = read_toml(cov_path)
+        if cov.get("schema") != COVERAGE_SCHEMA:
+            findings.append(f"invalid schema in {RULE_COVERAGE_REL}")
+        rules_cov = cov.get("rules", {})
+        rule_files = sorted((root / "rules").glob("*.mdc")) if (root / "rules").is_dir() else []
+        rule_ids = {p.stem for p in rule_files}
+        for rid in sorted(rule_ids):
+            entry = rules_cov.get(rid)
+            if not isinstance(entry, dict):
+                findings.append(f"rule coverage: rules/{rid}.mdc missing from {RULE_COVERAGE_REL}")
+                continue
+            if entry.get("exempt"):
+                continue
+            anchor = entry.get("anchor")
+            if not isinstance(anchor, str) or not anchor.strip():
+                findings.append(f"rule coverage: {rid} needs anchor or exempt")
+            elif anchor not in policy_text:
+                findings.append(f"rule coverage: anchor for {rid} not found in policy/AGENTS.md: {anchor!r}")
+        for rid in sorted(set(rules_cov) - rule_ids):
+            findings.append(f"rule coverage: stale entry {rid} has no rules/{rid}.mdc")
+
+    # 4. Skills lint + index
+    entries = collect_skills(root)
+    seen_desc: dict[str, str] = {}
+    for e in entries:
+        fm = parse_frontmatter(e.path.read_text(encoding="utf-8"))
+        name = fm.get("name", "").strip()
+        if name != e.name:
+            findings.append(f"skill lint: {e.name} frontmatter name {name!r} does not match directory")
+        if len(e.description) < 15:
+            findings.append(f"skill lint: {e.name} missing usable description")
+        norm = e.description.lower()
+        if norm in seen_desc:
+            findings.append(f"skill lint: {e.name} duplicates description of {seen_desc[norm]}")
+        else:
+            seen_desc[norm] = e.name
+
+    idx_path = root / SKILL_INDEX_REL
+    expected_idx = render_skill_index(entries)
+    if not idx_path.is_file():
+        findings.append(f"missing {SKILL_INDEX_REL} (run bin/sandy-stack skills-index --write)")
+    elif idx_path.read_text(encoding="utf-8") != expected_idx:
+        findings.append(f"stale {SKILL_INDEX_REL} (run bin/sandy-stack skills-index --write)")
+
+    coll_path = root / SKILL_COLLISIONS_REL
+    if coll_path.is_file():
+        coll = read_toml(coll_path)
+        if coll.get("schema") != COLLISIONS_SCHEMA:
+            findings.append(f"invalid schema in {SKILL_COLLISIONS_REL}")
+
+    # 5. Symlinks, secrets, and forbidden work terms
+    for cur, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+        cur_p = Path(cur)
+        for name in sorted(files):
+            p = cur_p / name
+            rel = p.relative_to(root).as_posix()
+            if p.is_symlink():
+                if not p.exists():
+                    findings.append(f"broken symlink: {rel}")
+                continue
+            if p.suffix.lower() in BINARY_SUFFIXES or name.endswith(".local.toml"):
+                continue
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for ln, line in enumerate(text.splitlines(), start=1):
+                for pat in CREDENTIAL_PATTERNS:
+                    if pat.search(line):
+                        findings.append(f"secret match: {rel}:{ln}")
+                        break
+            if not is_excluded(rel, hub.forbidden_scan_exclude):
+                low = text.lower()
+                for term in hub.forbidden_terms:
+                    if term in low:
+                        findings.append(f"forbidden term {term!r} in {rel}")
+                        break
+
+    return findings
+
+
+def copy_entry(src: Path, dst: Path) -> None:
+    if dst.exists() or dst.is_symlink():
+        if dst.is_dir() and not dst.is_symlink():
+            shutil.rmtree(dst)
+        else:
+            dst.unlink()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        os.symlink(os.readlink(src), dst)
+    elif src.is_dir():
+        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns(*IGNORE_DIRS))
+    else:
+        shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def merge_named_dir(
+    src_dir: Path,
+    dst_dir: Path,
+    category: str,
+    owner: str,
+    overrides: frozenset[str],
+    provenance: dict[str, str],
+    skip_names: set[str] | None = None,
+) -> None:
+    if not src_dir.is_dir():
+        return
+    skips = skip_names or set()
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src_dir.iterdir()):
+        if item.name in skips or item.name in IGNORE_DIRS:
+            continue
+        key = f"{category}/{item.name}"
+        if key in provenance and key not in overrides and category not in overrides:
+            raise HubError(
+                f"conflict on {key}: owned by {provenance[key]} and {owner}. "
+                f"Add {key!r} to overrides in {owner}'s overlay.toml to replace it."
+            )
+        copy_entry(item, dst_dir / item.name)
+        provenance[key] = owner
+
+
+def merge_file_tree(
+    src_dir: Path,
+    dst_dir: Path,
+    prefix: str,
+    owner: str,
+    overrides: frozenset[str],
+    provenance: dict[str, str],
+) -> None:
+    if not src_dir.is_dir():
+        return
+    for cur, dirs, files in os.walk(src_dir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+        cur_p = Path(cur)
+        for name in sorted(files):
+            src = cur_p / name
+            rel = src.relative_to(src_dir).as_posix()
+            key = f"{prefix}/{rel}"
+            if key in provenance and key not in overrides and prefix not in overrides:
+                raise HubError(
+                    f"conflict on {key}: owned by {provenance[key]} and {owner}. "
+                    f"Add {key!r} to overrides in {owner}'s overlay.toml to replace it."
+                )
+            dst = dst_dir / rel
+            copy_entry(src, dst)
+            provenance[key] = owner
+
+
+def compose_release(hub: HubManifest, overlays: tuple[OverlayManifest, ...], out_dir: Path) -> dict[str, Any]:
+    out = out_dir.resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    provenance: dict[str, str] = {}
+    base_policy = (hub.root / "policy/AGENTS.md").read_text(encoding="utf-8").rstrip() + "\n"
+    policy_parts = [base_policy]
+    provenance["policy/AGENTS.md"] = f"base:{hub.id}"
+
+    # Base layers
+    merge_named_dir(hub.root / "rules", out / "rules", "rules", f"base:{hub.id}", frozenset(), provenance)
+    merge_named_dir(hub.root / "agents", out / "agents", "agents", f"base:{hub.id}", frozenset(), provenance)
+    merge_named_dir(
+        hub.root / "skills",
+        out / "skills",
+        "skills",
+        f"base:{hub.id}",
+        frozenset(),
+        provenance,
+        skip_names={"LOCAL-PATCHES.md", "collisions.toml"},
+    )
+    if (hub.root / "docs").is_dir():
+        merge_file_tree(hub.root / "docs", out / "docs", "docs", f"base:{hub.id}", frozenset(), provenance)
+    if (hub.root / "tools").is_dir():
+        merge_file_tree(hub.root / "tools", out / "tools", "tools", f"base:{hub.id}", frozenset(), provenance)
+
+    # Track plugin names so sync links only plugins declared by base + overlays
+    plugins: dict[str, str] = {}
+    base_plugins = hub.root / "tools/opencode"
+    if base_plugins.is_dir():
+        for item in sorted(base_plugins.iterdir()):
+            if item.is_dir() and item.name not in IGNORE_DIRS:
+                plugins[item.name] = f"tools/opencode/{item.name}"
+
+    overlay_records: list[dict[str, Any]] = []
+    for ov in overlays:
+        owner = f"overlay:{ov.id}"
+        ov_digest = dir_digest(ov.root)
+        overlay_records.append({
+            "id": ov.id,
+            "path": str(ov.root),
+            "digest": ov_digest,
+            "overrides": sorted(ov.overrides),
+        })
+        if ov.policy:
+            pol_path = require_rel_path(ov.policy, ov.root, f"overlay.{ov.id}.policy")
+            if pol_path.is_file():
+                frag = pol_path.read_text(encoding="utf-8").strip()
+                if frag:
+                    policy_parts.append(f"\n<!-- overlay:{ov.id} -->\n\n{frag}\n")
+        if ov.rules_dir:
+            merge_named_dir(ov.root / ov.rules_dir, out / "rules", "rules", owner, ov.overrides, provenance)
+        if ov.agents_dir:
+            merge_named_dir(ov.root / ov.agents_dir, out / "agents", "agents", owner, ov.overrides, provenance)
+        if ov.skills_dir:
+            merge_named_dir(
+                ov.root / ov.skills_dir,
+                out / "skills",
+                "skills",
+                owner,
+                ov.overrides,
+                provenance,
+                skip_names={"LOCAL-PATCHES.md", "collisions.toml"},
+            )
+        if ov.guides_dir:
+            merge_file_tree(ov.root / ov.guides_dir, out / "guides", "guides", owner, ov.overrides, provenance)
+        if ov.docs_dir:
+            merge_file_tree(ov.root / ov.docs_dir, out / "docs", "docs", owner, ov.overrides, provenance)
+        if ov.tools_dir:
+            merge_file_tree(ov.root / ov.tools_dir, out / "tools", "tools", owner, ov.overrides, provenance)
+        if ov.plugins_dir:
+            pdir = ov.root / ov.plugins_dir
+            if pdir.is_dir():
+                for item in sorted(pdir.iterdir()):
+                    if item.is_dir() and item.name not in IGNORE_DIRS:
+                        rel_plugin = f"tools/opencode/{item.name}"
+                        if item.name in plugins and rel_plugin not in ov.overrides and f"plugins/{item.name}" not in ov.overrides:
+                            if not (ov.tools_dir and (ov.root / ov.tools_dir / "opencode" / item.name).exists()):
+                                raise HubError(f"plugin conflict on {item.name} from {owner}")
+                        copy_entry(item, out / rel_plugin)
+                        plugins[item.name] = rel_plugin
+        for extra in ov.extra_dirs:
+            merge_file_tree(ov.root / extra, out / extra, extra, owner, ov.overrides, provenance)
+
+    (out / "policy").mkdir(parents=True, exist_ok=True)
+    (out / "policy/AGENTS.md").write_text("\n".join(policy_parts), encoding="utf-8")
+
+    # Regenerate composed skill index inside the release
+    composed_skills = collect_skills(out)
+    (out / SKILL_INDEX_REL).parent.mkdir(parents=True, exist_ok=True)
+    (out / SKILL_INDEX_REL).write_text(render_skill_index(composed_skills), encoding="utf-8")
+
+    base_digest = dir_digest(hub.root)
+    release_digest = dir_digest(out, exclude_names={"release.json"})
+    manifest = {
+        "schema": RELEASE_SCHEMA,
+        "digest": release_digest,
+        "base": {"id": hub.id, "path": str(hub.root), "digest": base_digest},
+        "overlays": overlay_records,
+        "plugins": sorted(plugins),
+        "counts": {
+            "skills": len(composed_skills),
+            "rules": len(list((out / "rules").glob("*"))) if (out / "rules").is_dir() else 0,
+            "agents": len(list((out / "agents").glob("*"))) if (out / "agents").is_dir() else 0,
+            "plugins": len(plugins),
+        },
+        "provenance": dict(sorted(provenance.items())),
+    }
+    (out / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def is_managed_symlink(path: Path, releases_root: Path) -> bool:
+    if not path.is_symlink():
+        return False
+    target = os.readlink(path)
+    root_str = str(releases_root.resolve())
+    root_raw = str(releases_root)
+    return target.startswith(root_str + "/") or target.startswith(root_raw + "/")
+
+
+def plan_link(target: Path, source: Path, releases_root: Path, adopt: bool) -> PlannedAction:
+    if target.is_symlink():
+        if os.readlink(target) == str(source):
+            return PlannedAction("unchanged", target, source)
+        if is_managed_symlink(target, releases_root):
+            return PlannedAction("link", target, source, detail="update managed link")
+        if adopt:
+            return PlannedAction("adopt", target, source, detail="replace unmanaged symlink")
+        return PlannedAction("collision", target, source, detail=f"unmanaged symlink -> {os.readlink(target)}")
+    if target.exists():
+        if adopt:
+            return PlannedAction("adopt", target, source, detail="backup and replace unmanaged path")
+        return PlannedAction("collision", target, source, detail="unmanaged file or directory exists")
+    return PlannedAction("link", target, source, detail="new link")
+
+
+def plan_dir_entries(
+    target_dir: Path,
+    source_dir: Path,
+    current_link: Path,
+    releases_root: Path,
+    adopt: bool,
+    names: list[str] | None = None,
+) -> list[PlannedAction]:
+    actions: list[PlannedAction] = []
+    if not source_dir.is_dir():
+        return actions
+    wanted = sorted(names) if names is not None else sorted(
+        p.name for p in source_dir.iterdir() if p.name not in IGNORE_DIRS
+    )
+    wanted_set = set(wanted)
+    for name in wanted:
+        src = current_link / name
+        actions.append(plan_link(target_dir / name, src, releases_root, adopt))
+    if target_dir.is_dir():
+        for existing in sorted(target_dir.iterdir()):
+            if existing.name not in wanted_set and is_managed_symlink(existing, releases_root):
+                actions.append(PlannedAction("prune", existing, detail="stale managed link"))
+    return actions
+
+
+def build_sync_plan(
+    adapters: dict[str, Any],
+    profile: Profile,
+    release_dir: Path,
+    release_meta: dict[str, Any],
+    adopt: bool,
+) -> list[PlannedAction]:
+    rel_cfg = adapters["release"]
+    releases_root = profile.state_root / rel_cfg["root"]
+    current = profile.state_root / rel_cfg["current"]
+
+    actions: list[PlannedAction] = []
+
+    # Shared policy target
+    shared_policy_target = expand_path(adapters["policy"]["shared_target"])
+    actions.append(plan_link(shared_policy_target, current / "policy/AGENTS.md", releases_root, adopt))
+
+    for extra_pol in profile.extra_policy_links:
+        actions.append(plan_link(extra_pol, current / "policy/AGENTS.md", releases_root, adopt))
+
+    # Shared skills root
+    skills_root = expand_path(adapters["skills"]["root"])
+    skill_names = sorted(e.name for e in collect_skills(release_dir))
+    actions.extend(plan_dir_entries(skills_root, release_dir / "skills", current / "skills", releases_root, adopt, skill_names))
+
+    rule_names = sorted(p.name for p in (release_dir / "rules").iterdir()) if (release_dir / "rules").is_dir() else []
+    agent_names = sorted(p.name for p in (release_dir / "agents").iterdir()) if (release_dir / "agents").is_dir() else []
+    plugin_names = list(release_meta.get("plugins", []))
+
+    enabled = set(profile.enabled_harnesses) if profile.enabled_harnesses is not None else set(adapters["harnesses"])
+    for hname, hcfg in adapters["harnesses"].items():
+        if hname not in enabled:
+            continue
+        pfmt = hcfg.get("policy_format", "none")
+        if pfmt == "generated-pointer" and hcfg.get("policy_target"):
+            ptarget = expand_path(hcfg["policy_target"])
+            pointer_text = f"@{shared_policy_target}\n"
+            if ptarget.is_file() and not ptarget.is_symlink() and ptarget.read_text(encoding="utf-8") == pointer_text:
+                actions.append(PlannedAction("unchanged", ptarget))
+            elif ptarget.exists() or ptarget.is_symlink():
+                if adopt:
+                    actions.append(PlannedAction("write-pointer", ptarget, content=pointer_text, detail="backup and write pointer"))
+                else:
+                    actions.append(PlannedAction("collision", ptarget, content=pointer_text, detail="unmanaged policy pointer exists"))
+            else:
+                actions.append(PlannedAction("write-pointer", ptarget, content=pointer_text, detail="write pointer"))
+        elif pfmt == "shared" and hcfg.get("policy_target"):
+            actions.append(plan_link(expand_path(hcfg["policy_target"]), current / "policy/AGENTS.md", releases_root, adopt))
+
+        if hcfg.get("skills_target"):
+            actions.extend(plan_dir_entries(expand_path(hcfg["skills_target"]), release_dir / "skills", current / "skills", releases_root, adopt, skill_names))
+        if hcfg.get("rules_target"):
+            actions.extend(plan_dir_entries(expand_path(hcfg["rules_target"]), release_dir / "rules", current / "rules", releases_root, adopt, rule_names))
+        if hcfg.get("agents_target"):
+            actions.extend(plan_dir_entries(expand_path(hcfg["agents_target"]), release_dir / "agents", current / "agents", releases_root, adopt, agent_names))
+        if hcfg.get("plugins_target") and plugin_names:
+            actions.extend(
+                plan_dir_entries(
+                    expand_path(hcfg["plugins_target"]),
+                    release_dir / "tools/opencode",
+                    current / "tools/opencode",
+                    releases_root,
+                    adopt,
+                    plugin_names,
+                )
+            )
+    return actions
+
+
+def swap_symlink_atomic(link_path: Path, target: Path) -> None:
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = link_path.parent / f".{link_path.name}.tmp.{os.getpid()}"
+    if tmp_name.exists() or tmp_name.is_symlink():
+        tmp_name.unlink()
+    os.symlink(str(target), tmp_name)
+    os.replace(tmp_name, link_path)
+
+
+def backup_path(src: Path, backup_root: Path) -> Path:
+    safe_rel = str(src).lstrip("/").replace("/", "__")
+    dst = backup_root / safe_rel
+    backup_root.mkdir(parents=True, exist_ok=True)
+    if src.is_symlink():
+        os.symlink(os.readlink(src), dst)
+        src.unlink()
+    elif src.is_dir():
+        shutil.move(str(src), str(dst))
+    else:
+        shutil.move(str(src), str(dst))
+    return dst
+
+
+def prune_old_releases(releases_root: Path, keep_name: str) -> None:
+    if not releases_root.is_dir():
+        return
+    dirs = [
+        p for p in releases_root.iterdir()
+        if p.is_dir() and not p.is_symlink() and p.name != keep_name
+    ]
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in dirs[KEEP_RELEASES - 1:]:
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    hub = load_hub_manifest(Path(args.repo).resolve())
+    findings = verify_base(hub)
+    for ov_arg in args.overlay:
+        try:
+            ov = load_overlay(expand_path(ov_arg))
+            print(f"overlay ok: {ov.id} ({ov.root})")
+        except HubError as exc:
+            findings.append(str(exc))
+    if findings:
+        for item in findings:
+            print(f"ERROR: {item}", file=sys.stderr)
+        print(f"verify failed: {len(findings)} finding(s)", file=sys.stderr)
+        return 1
+    skills = collect_skills(hub.root)
+    print(f"verify ok: {hub.id} ({len(skills)} skills)")
+    return 0
+
+
+def cmd_skills_index(args: argparse.Namespace) -> int:
+    hub = load_hub_manifest(Path(args.repo).resolve())
+    content = render_skill_index(collect_skills(hub.root))
+    target = hub.root / SKILL_INDEX_REL
+    if args.write:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        print(f"wrote {target}")
+        return 0
+    if not target.is_file() or target.read_text(encoding="utf-8") != content:
+        print(f"stale: {target}", file=sys.stderr)
+        return 1
+    print(f"ok: {target}")
+    return 0
+
+
+def cmd_render(args: argparse.Namespace) -> int:
+    hub = load_hub_manifest(Path(args.repo).resolve())
+    overlay_paths: list[Path] = []
+    if args.profile:
+        prof = load_profile(expand_path(args.profile))
+        overlay_paths.extend(prof.overlays)
+    overlay_paths.extend(expand_path(p) for p in args.overlay)
+    overlays = tuple(load_overlay(p) for p in overlay_paths)
+    meta = compose_release(hub, overlays, expand_path(args.out))
+    print(json.dumps({"out": str(expand_path(args.out).resolve()), "digest": meta["digest"], "counts": meta["counts"]}))
+    return 0
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    hub = load_hub_manifest(Path(args.repo).resolve())
+    adapters = load_adapters(hub.adapter_config)
+    if args.profile:
+        profile = load_profile(expand_path(args.profile))
+        overlay_paths = list(profile.overlays) + [expand_path(p) for p in args.overlay]
+    else:
+        profile = Profile(
+            id="adhoc",
+            state_root=expand_path("~/.local/state/sandy-stack"),
+            overlays=tuple(expand_path(p) for p in args.overlay),
+            enabled_harnesses=None,
+            extra_policy_links=(),
+        )
+        overlay_paths = list(profile.overlays)
+
+    overlays = tuple(load_overlay(p) for p in overlay_paths)
+    releases_root = profile.state_root / adapters["release"]["root"]
+    current = profile.state_root / adapters["release"]["current"]
+
+    with tempfile.TemporaryDirectory(prefix="sandy-stack-stage-") as td:
+        stage = Path(td) / "release"
+        meta = compose_release(hub, overlays, stage)
+        digest = meta["digest"]
+        release_dir = releases_root / digest
+
+        if args.check:
+            actions = build_sync_plan(adapters, profile, stage, meta, adopt=False)
+            cur_target = os.readlink(current) if current.is_symlink() else None
+            print(f"current={cur_target or 'none'} expected={release_dir}")
+            bad = [a for a in actions if a.kind != "unchanged"]
+            for a in bad:
+                print(f"{a.kind}: {a.target} {a.detail}".strip())
+            return 0 if (cur_target == str(release_dir) and not bad) else 1
+
+        actions = build_sync_plan(adapters, profile, stage, meta, adopt=args.adopt)
+        collisions = [a for a in actions if a.kind == "collision"]
+        changed = [a for a in actions if a.kind != "unchanged"]
+
+        if not args.apply:
+            print(f"plan (dry-run): digest={digest} counts={meta['counts']} changes={len(changed)} collisions={len(collisions)}")
+            for a in changed:
+                print(f"  {a.kind}: {a.target} {a.detail}".strip())
+            return 2 if collisions else 0
+
+        # Stage into content-addressed release dir if not already present
+        releases_root.mkdir(parents=True, exist_ok=True)
+        if not release_dir.exists():
+            tmp_rel = releases_root / f".{digest}.tmp.{os.getpid()}"
+            if tmp_rel.exists():
+                shutil.rmtree(tmp_rel)
+            shutil.copytree(stage, tmp_rel, symlinks=True)
+            os.replace(tmp_rel, release_dir)
+
+        # Swap current pointer atomically before/with linking?
+        # Keep old release readable until switch completes: swap pointer only after backups succeed.
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup_root = profile.state_root / "backups" / ts
+
+        # First commit the release pointer if we have no fatal errors.
+        swap_symlink_atomic(current, release_dir)
+
+        applied = 0
+        for a in actions:
+            if a.kind == "unchanged" or a.kind == "collision":
+                continue
+            if a.kind == "prune":
+                a.target.unlink(missing_ok=True)
+                applied += 1
+            elif a.kind == "adopt" and a.source is not None:
+                backup_path(a.target, backup_root)
+                swap_symlink_atomic(a.target, a.source)
+                applied += 1
+            elif a.kind == "link" and a.source is not None:
+                swap_symlink_atomic(a.target, a.source)
+                applied += 1
+            elif a.kind == "write-pointer" and a.content is not None:
+                if a.target.exists() or a.target.is_symlink():
+                    backup_path(a.target, backup_root)
+                a.target.parent.mkdir(parents=True, exist_ok=True)
+                a.target.write_text(a.content, encoding="utf-8")
+                applied += 1
+
+        prune_old_releases(releases_root, release_dir.name)
+        status = "partial" if collisions else "ok"
+        print(f"sync status={status} digest={digest} applied={applied} collisions={len(collisions)}")
+        for c in collisions:
+            print(f"  collision: {c.target} ({c.detail})", file=sys.stderr)
+        return 2 if collisions else 0
+
+
+def cmd_init_overlay(args: argparse.Namespace) -> int:
+    out = expand_path(args.out)
+    if out.exists():
+        raise HubError(f"target already exists: {out}")
+    for sub in ("policy", "rules", "agents", "skills", "tools"):
+        (out / sub).mkdir(parents=True, exist_ok=True)
+    (out / "overlay.toml").write_text(
+        f'schema = "{OVERLAY_SCHEMA}"\n'
+        f'id = "{args.id}"\n'
+        f'policy = "policy/AGENTS.md"\n'
+        f'rules_dir = "rules"\n'
+        f'agents_dir = "agents"\n'
+        f'skills_dir = "skills"\n'
+        f'tools_dir = "tools"\n'
+        f'overrides = []\n',
+        encoding="utf-8",
+    )
+    (out / "policy/AGENTS.md").write_text(
+        f"# {args.id} overlay policy\n\nAdd machine-specific or domain-specific instructions here.\n",
+        encoding="utf-8",
+    )
+    print(f"initialized overlay {args.id} at {out}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    default_repo = str(Path(__file__).resolve().parent.parent)
+    p = argparse.ArgumentParser(description="sandy-stack base + overlay CLI")
+    p.add_argument("--repo", default=default_repo, help="Path to sandy-stack repo root")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    pv = sub.add_parser("verify", help="Validate base hub and optional overlays")
+    pv.add_argument("--overlay", action="append", default=[])
+    pv.set_defaults(func=cmd_verify)
+
+    pi = sub.add_parser("skills-index", help="Check or regenerate docs/SKILLS.md")
+    pi.add_argument("--write", action="store_true")
+    pi.set_defaults(func=cmd_skills_index)
+
+    pr = sub.add_parser("render", help="Render composed release to directory")
+    pr.add_argument("--out", required=True)
+    pr.add_argument("--profile")
+    pr.add_argument("--overlay", action="append", default=[])
+    pr.set_defaults(func=cmd_render)
+
+    ps = sub.add_parser("sync", help="Plan or apply idempotent adapter sync")
+    ps.add_argument("--profile")
+    ps.add_argument("--overlay", action="append", default=[])
+    ps.add_argument("--apply", action="store_true")
+    ps.add_argument("--adopt", action="store_true")
+    ps.add_argument("--check", action="store_true")
+    ps.set_defaults(func=cmd_sync)
+
+    po = sub.add_parser("init-overlay", help="Scaffold a new overlay directory")
+    po.add_argument("--out", required=True)
+    po.add_argument("--id", required=True)
+    po.set_defaults(func=cmd_init_overlay)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except HubError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

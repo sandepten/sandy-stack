@@ -1,0 +1,7 @@
+schema = "sandy-stack.overlay.v1"
+id = "example"
+policy = "policy/AGENTS.md"
+rules_dir = "rules"
+agents_dir = "agents"
+skills_dir = "skills"
+overrides = []

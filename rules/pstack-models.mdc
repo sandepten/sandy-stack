@@ -1,0 +1,29 @@
+---
+description: pstack per-role model choices (overrides skill defaults)
+alwaysApply: false
+from: "sandy-stack initial commit"
+reviewed: 2026-11-09
+---
+
+# pstack model configuration. One line per role. Delete a line to fall back to the skill default.
+# Managed file. Do not overwrite this path. `/setup-pstack` edits `rules/pstack-models.mdc` in sandy-stack, commits, and syncs instead.
+# Applies only if a Cursor Task is used (last resort). Default workers are T3 subagents; lanes live in `rules/t3-subagents.mdc`.
+# `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit Task `model`). Alias entries in a panel list still count toward its fan-out.
+# budget: large (xhigh)
+feature, refactoring: auto
+bug-fix: auto
+perf-issue: auto
+hillclimb: auto
+judgment and prose: auto
+hardest tasks: auto
+how explorer: auto
+how explainer: auto
+why investigators: auto
+why synthesizer: auto
+reflect tooling: auto
+reflect judgment, divergent, synthesizer: auto
+arena runners: auto
+arena cross-judge pool: auto
+swarm workers: auto
+architect runners: auto
+interrogate reviewers: auto

@@ -1,0 +1,11 @@
+schema = "sandy-stack.skill-collisions.v1"
+
+# Pairs of model-visible skills whose one-line purpose is close enough to compete for the same
+# request. Every pair verify-source flags above the similarity floor must appear here. `resolved`
+# means both entries lead to the same behavior; `distinct` means they stay separate on purpose and
+# the resolution says why.
+
+[[pairs]]
+skills = ["diagnose", "diagnosing-bugs"]
+status = "resolved"
+resolution = "diagnose is a one-line wrapper that calls diagnosing-bugs, so either trigger reaches the same loop."

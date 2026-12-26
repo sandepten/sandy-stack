@@ -1,0 +1,15 @@
+schema = "sandy-stack.manifest.v1"
+id = "sandy-stack"
+adapter_config = "adapters.toml"
+
+# Optional lowercase strings that must never appear in the shared base repo.
+# Add domain- or employer-specific terms here locally or via the
+# SANDY_STACK_FORBIDDEN_TERMS env var (comma-separated).
+forbidden_terms = []
+
+# Paths excluded from forbidden_terms scan (relative prefixes or exact names).
+forbidden_scan_exclude = [
+  "hub.toml",
+  "tests/test_sandy_stack.py",
+  "OVERLAY-CONTRACT.md",
+]
