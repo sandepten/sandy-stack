@@ -266,6 +266,18 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return values
 
 
+def strip_frontmatter(text: str) -> str:
+    match = re.match(r"^---\r?\n.*?\r?\n---\r?\n", text, re.DOTALL)
+    return text[match.end():].lstrip("\r\n") if match else text
+
+
+def render_agent_wrapper(text: str, name: str) -> str:
+    fm = parse_frontmatter(text)
+    desc = " ".join(fm.get("description", "").split()) or f"Agent {name}"
+    body = strip_frontmatter(text)
+    return f"---\ndescription: {json.dumps(desc)}\nmode: subagent\n---\n\n{body}"
+
+
 def collect_skills(root: Path) -> tuple[SkillEntry, ...]:
     skills_dir = root / "skills"
     if not skills_dir.is_dir():
@@ -600,6 +612,19 @@ def compose_release(hub: HubManifest, overlays: tuple[OverlayManifest, ...], out
     (out / "policy").mkdir(parents=True, exist_ok=True)
     (out / "policy/AGENTS.md").write_text("\n".join(policy_parts), encoding="utf-8")
 
+    # Generate adapter-specific agent wrappers (for example OpenCode mode: subagent).
+    adapters = load_adapters(hub.adapter_config)
+    composed_agents_dir = out / "agents"
+    if composed_agents_dir.is_dir():
+        for hname, hcfg in adapters["harnesses"].items():
+            if hcfg.get("agents_format") != "generated-wrapper":
+                continue
+            wrapper_dir = out / "adapters" / hname / "agents"
+            wrapper_dir.mkdir(parents=True, exist_ok=True)
+            for agent_file in sorted(composed_agents_dir.glob("*.md")):
+                wrapped = render_agent_wrapper(agent_file.read_text(encoding="utf-8"), agent_file.stem)
+                (wrapper_dir / agent_file.name).write_text(wrapped, encoding="utf-8")
+
     # Regenerate composed skill index inside the release
     composed_skills = collect_skills(out)
     (out / SKILL_INDEX_REL).parent.mkdir(parents=True, exist_ok=True)
@@ -729,7 +754,19 @@ def build_sync_plan(
         if hcfg.get("rules_target"):
             actions.extend(plan_dir_entries(expand_path(hcfg["rules_target"]), release_dir / "rules", current / "rules", releases_root, adopt, rule_names))
         if hcfg.get("agents_target"):
-            actions.extend(plan_dir_entries(expand_path(hcfg["agents_target"]), release_dir / "agents", current / "agents", releases_root, adopt, agent_names))
+            if hcfg.get("agents_format") == "generated-wrapper":
+                actions.extend(
+                    plan_dir_entries(
+                        expand_path(hcfg["agents_target"]),
+                        release_dir / "adapters" / hname / "agents",
+                        current / "adapters" / hname / "agents",
+                        releases_root,
+                        adopt,
+                        agent_names,
+                    )
+                )
+            else:
+                actions.extend(plan_dir_entries(expand_path(hcfg["agents_target"]), release_dir / "agents", current / "agents", releases_root, adopt, agent_names))
         if hcfg.get("plugins_target") and plugin_names:
             actions.extend(
                 plan_dir_entries(

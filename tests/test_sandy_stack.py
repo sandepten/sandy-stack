@@ -208,6 +208,26 @@ class SandyStackTest(unittest.TestCase):
             self.assertTrue((skills_dir / "local-only" / "SKILL.md").is_file())
             self.assertNotIn("Follow work rules.", (home / "AGENTS.md").read_text(encoding="utf-8"))
 
+    def test_opencode_agent_wrapper_generated(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = make_base(Path(td) / "base")
+            adapters_path = base / "adapters.toml"
+            adapters_path.write_text(
+                adapters_path.read_text(encoding="utf-8").replace(
+                    'agents_target = "{home}/.config/opencode/agents"'.replace("{home}", str(base / "_home")),
+                    'agents_format = "generated-wrapper"\nagents_target = "' + str(base / "_home") + '/.config/opencode/agents"',
+                ),
+                encoding="utf-8",
+            )
+            hub = hub_cli.load_hub_manifest(base)
+            out = Path(td) / "release"
+            hub_cli.compose_release(hub, (), out)
+            wrapper = out / "adapters" / "opencode" / "agents" / "helper.md"
+            self.assertTrue(wrapper.is_file())
+            text = wrapper.read_text(encoding="utf-8")
+            self.assertIn("mode: subagent", text)
+            self.assertIn("Helper agent", text)
+
     def test_env_overlay_composes_cleanly(self) -> None:
         ov_env = os.environ.get("SANDY_STACK_TEST_OVERLAY")
         if not ov_env:

@@ -32,6 +32,7 @@ skills_target = "~/.config/opencode/skills"
 # Leaving this as none avoids loading ~/AGENTS.md twice.
 policy_format = "none"
 rules_target = ""
+agents_format = "generated-wrapper"
 agents_target = "~/.config/opencode/agents"
 plugins_target = "~/.config/opencode/plugins"
 
