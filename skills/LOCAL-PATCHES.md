@@ -1,6 +1,6 @@
 # Local patches on imported skills
 
-Most skills under `skills/` are vendored from six upstream packs:
+Most skills under `skills/` are vendored from seven upstream packs:
 
 - `https://github.com/cursor/plugins/tree/main/pstack`
 - `https://github.com/cursor/plugins/tree/main/cursor-team-kit`
@@ -8,6 +8,7 @@ Most skills under `skills/` are vendored from six upstream packs:
 - `https://github.com/DietrichGebert/ponytail`
 - `https://github.com/t3dotgg/tstack` (`catch-up` and `leaving-pr-comments` only)
 - `https://github.com/googleworkspace/cli` (`skills/`, 69 skills kept from v0.22.5 / `a03c82b`; dropped admin-reports, chat, classroom, keep, events, modelarmor, shared-drive, and chat-dependent/admin personas)
+- `https://github.com/anomalyco/blood` (`skills/blood/`, vendored unchanged from the v0.0.24 toolchain archive)
 
 A refresh imports upstream first, then re-applies the patches below. Check this list before and after every refresh so local patches are not silently overwritten.
 
@@ -36,5 +37,6 @@ A refresh imports upstream first, then re-applies the patches below. Check this 
 | `skills/retro/SKILL.md` | mattpocock | Session-log paragraph using `SANDY_STACK_REPO` | Points to `tools/bin/session-log.py` and `check-inline-python.py`. |
 | `skills/promote-correction/SKILL.md` | none, hub-written | Points to `sandy-stack` verify/sync | Replaces legacy control repo command. |
 | `skills/catch-up/SKILL.md`, `skills/leaving-pr-comments/SKILL.md` | tstack | Whole files, vendored unchanged | `catch-up` delegates GitHub comments to `leaving-pr-comments`. |
+| `skills/blood/**` | anomalyco/blood | Whole directory, vendored unchanged | Blood compiler skill (`SKILL.md`, `references/`, `examples/`) from the v0.0.24 toolchain archive. |
 
 Hub-owned files that no upstream refresh may overwrite: `rules/t3-subagents.mdc`, `rules/pstack-models.mdc`, `policy/AGENTS.md`, `agents/poteto-agent.md`, and `hub.toml`.
