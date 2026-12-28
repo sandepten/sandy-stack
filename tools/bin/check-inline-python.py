@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Report inline Python in one OpenCode session or T3 thread's shell calls.
 
-The policy says run multi-line Python through `tools/bin/run-py.sh`, never
-`python3 -c` or `python3 - <<`. A PATH shim would also block the tools that use
-inline Python internally, so this is a read-only session check instead. Run it
-during a retro, or at the end of a long session.
+The policy prefers `tools/bin/run-py.sh` for multi-line Python and zsh sessions
+instead of `python3 -c` or `python3 - <<`. A PATH shim would also block the
+tools that use inline Python internally, so this is a read-only session check
+instead. Run it during a retro, or at the end of a long session.
 
     check-inline-python.py --session "$OPENCODE_SESSION_ID"
     check-inline-python.py --list
