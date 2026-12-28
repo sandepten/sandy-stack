@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# run-py: execute Python without inline -c quoting.
+# run-py: execute Python from a script file or stdin without inline -c quoting.
 #
-# zsh mangles `python3 -c '...'` (parens glob, bare === tokens fail before
-# the command runs), so multi-line Python always travels as a file.
+# Helpful under zsh (e.g. Antigravity, where parens/quoting can bite), and
+# refuses piped JSON aimed at stdin instead of a script file.
+# OpenCode runs Bash 5.3, so inline one-liners are no longer blocked there.
 #
 # Usage:
 #   run-py script.py [args...]   run a file; stdin still reaches the script,

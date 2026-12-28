@@ -61,13 +61,9 @@ gws <service> <resource> [sub-resource] <method> [flags]
 
 ## Shell Tips
 
-- **zsh `!` expansion:** Sheet ranges like `Sheet1!A1` contain `!` which zsh interprets as history expansion. Use double quotes with escaped inner quotes instead of single quotes:
+- **Single quotes for `!` ranges:** Sheet ranges like `Sheet1!A1:D10` contain `!`. Always wrap them in **single quotes** so interactive shells do not run `!` history expansion:
   ```bash
-  # WRONG (zsh will mangle the !)
   gws sheets +read --spreadsheet ID --range 'Sheet1!A1:D10'
-
-  # CORRECT
-  gws sheets +read --spreadsheet ID --range "Sheet1!A1:D10"
   ```
 - **JSON with double quotes:** Wrap `--params` and `--json` values in single quotes so the shell does not interpret the inner double quotes:
   ```bash

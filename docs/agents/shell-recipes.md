@@ -17,7 +17,7 @@ cmd | tools/bin/run-py.sh "$filter"
 rm -f "$filter"
 ```
 
-For short filters that do not read piped input, feed the script to `tools/bin/run-py.sh` on stdin. Do not pass inline Python source with `-c` or a bare `-`; `tools/bin/check-inline-python.py` reports those after a session and the OpenCode inline-Python guard blocks them at call time.
+For short filters that do not read piped input, feed the script to `tools/bin/run-py.sh` on stdin (recommended for multi-line Python and under zsh such as Antigravity):
 
 ```bash
 tools/bin/run-py.sh <<'PY'
@@ -110,7 +110,7 @@ GIT_TERMINAL_PROMPT=0 git fetch origin <ref>
 
 ## Don't retry deterministic failures
 
-A guard refusal (`run-py.sh` required, monorepo-root search refused, a shell timeout, or a missing file) is deterministic. Retrying the identical command spends another turn and produces the same answer. Fix the input first: choose `tools/bin/run-py.sh` for Python, scope to one workspace folder, or narrow the path. For read-only probes (kubectl, DB, logs, ADO GET), reuse the result you already have for that state instead of issuing the same call again; re-run only after the state changes (a new commit, pod, or environment) and only once.
+A guard refusal (monorepo-root search refused, a shell timeout, or a missing file) is deterministic. Retrying the identical command spends another turn and produces the same answer. Fix the input first: scope to one workspace folder, or narrow the path. For read-only probes (kubectl, DB, logs, ADO GET), reuse the result you already have for that state instead of issuing the same call again; re-run only after the state changes (a new commit, pod, or environment) and only once.
 
 ## Capture a check's exit code without rerunning it
 
@@ -119,7 +119,7 @@ Piping a long check into `tail` loses its status, because the pipeline reports `
 ```bash
 out="$(mktemp)"
 pnpm check >"$out" 2>&1
-status=$?
+rc=$?
 tail -40 "$out"
-echo "exit=$status"
+echo "exit=$rc"
 ```

@@ -46,22 +46,10 @@ Every hook returns a registration whose `dispose()` removes it.
 
 `tools/opencode/delegation-guard/index.ts` rejects the native `subagent` tool in a T3 session, where `delegate_task` exists and native children spend the orchestrator budget. Its sibling `models.ts` is the single source of truth for the model each delegate role runs on; the guard builds its `delegate_task` targets from there, and docs name roles rather than repeating model ids. Currently `DELEGATE_FALLBACK_MODELS` aliases the primary target because no distinct fallback model is configured; report an outage rather than retrying the same model.
 
-`bin/sandy-stack sync --profile <profile> --apply` links `~/.config/opencode/plugins/{delegation,inline-python}-guard` (plus any overlay plugins) through `releases/current/tools/opencode/<name>` so uncommitted edits never break OpenCode. Do not symlink directly to the mutable checkout.
+`bin/sandy-stack sync --profile <profile> --apply` links `~/.config/opencode/plugins/delegation-guard` (plus any overlay plugins) through `releases/current/tools/opencode/<name>` so uncommitted edits never break OpenCode. Do not symlink directly to the mutable checkout.
 
 It fails open. Any tool name it does not recognise passes through untouched, and a load error in the plugin must never take tools away. Keep that property when editing it.
 
 ## Overlay plugins
 
 Domain overlays can ship additional plugins under `tools/opencode/<name>/` (for example a monorepo search guard). `bin/sandy-stack` merges and links them automatically alongside the base plugins.
-
-## The inline-Python guard
-
-`tools/opencode/inline-python-guard/index.ts` rejects shell commands that pass
-Python source inline (`python3 -c` or a bare `python3 -`). It mirrors
-`tools/bin/check-inline-python.py`, so a call refused by the guard would also
-be reported by the session check. The refusal names `tools/bin/run-py.sh` with a script file or stdin heredoc. Managed by `bin/sandy-stack sync --profile <profile> --apply` via `releases/current/tools/opencode/inline-python-guard`.
-
-It fails open on any shape it cannot parse. A `run-py.sh` call, a script file,
-and `python3 -m` pass through. Quoted patterns and other text arguments are
-not treated as commands, while shell string payloads given to `bash -c`,
-`sh -c`, `zsh -c`, or `eval` are inspected.

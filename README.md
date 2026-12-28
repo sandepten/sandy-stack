@@ -36,7 +36,7 @@ Add `--adopt` on first apply if unmanaged files already exist at adapter paths. 
 - `docs/SKILLS.md` - generated skill index (`bin/sandy-stack skills-index --write`)
 - `docs/agents/` - generic shell recipes and OpenCode plugin hook docs
 - `tools/bin/` - `run-py.sh`, `check-inline-python.py`, `session-log.py`, `measure-screenshot.py`
-- `tools/opencode/` - `delegation-guard`, `inline-python-guard`
+- `tools/opencode/` - `delegation-guard`
 - `adapters.toml` - cross-platform harness target layout
 - `bin/sandy-stack` - dependency-free Python 3 composer and idempotent sync CLI
 - `OVERLAY-CONTRACT.md` - spec for injecting separate overlay repositories

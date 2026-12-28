@@ -15,8 +15,9 @@ The user has asked for a **retrospective**. You are suggesting improvements to t
    On this machine the log is in OpenCode's SQLite database. Read it with
    `"${SANDY_STACK_REPO:-$HOME/.local/state/sandy-stack/releases/current}"/tools/bin/session-log.py --session "$OPENCODE_SESSION_ID"`.
    Add `--list` to find another session and `--tools-only` for just the calls.
+   When auditing a zsh session (e.g. Antigravity), optionally run
    `"${SANDY_STACK_REPO:-$HOME/.local/state/sandy-stack/releases/current}"/tools/bin/check-inline-python.py --session "$OPENCODE_SESSION_ID"`
-   reports inline Python in the session. Include the count in the tool-economy review.
+   to check for inline Python quoting issues.
 
    T3 Code threads live in `~/.t3/userdata/statev2.sqlite`, not the OpenCode database.
    If the OpenCode session id in the environment names a different conversation, use
