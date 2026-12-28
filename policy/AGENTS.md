@@ -31,6 +31,10 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 - Delegate model targets by role live in `tools/opencode/delegation-guard/models.ts` only. Name the role elsewhere; never restate its model id.
 - Default to `mode: "async"` and launch independent children in parallel. End the turn instead of polling.
 
+## Browser
+
+- Whenever asked to use a browser, open tabs, or interact with logged-in sites, always use Ardia (`ardia browse`) and load the `ardia` skill first. Do not fall back to T3 `preview_*`, Playwright, or headless Chrome. Exit code 2 from `ardia browse tab list` means stop and ask Sandeep to open Ardia.
+
 ## Shell and secrets
 
 - For multi-line Python or under zsh (e.g. Antigravity), prefer `tools/bin/run-py.sh` over inline `-c`.

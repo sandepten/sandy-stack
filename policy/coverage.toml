@@ -4,6 +4,9 @@ schema = "sandy-stack.rule-coverage.v1"
 # so the rule still survives on harnesses without a native rules loader.
 # Use `exempt` for pure configuration files.
 
+[rules."browser-ardia"]
+anchor = "always use Ardia (`ardia browse`)"
+
 [rules."code-taste"]
 anchor = "**YAGNI**: smallest reversible change"
 

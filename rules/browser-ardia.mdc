@@ -1,0 +1,17 @@
+---
+description: Use the Ardia browser CLI and skill whenever browser work, open tabs, or logged-in sites are requested.
+alwaysApply: true
+from: "user correction: always use ardia for browser tasks"
+reviewed: 2026-12-28
+---
+
+# Browser tasks use Ardia
+
+Whenever Sandeep asks to use a browser, read or act on a page, or touch an open tab or logged-in site, use Ardia (`ardia browse`) instead of T3 `preview_*`, Playwright, agent-browser, curl, or headless Chrome.
+
+Load the `ardia` skill first and follow its operating rules:
+
+- Run `ardia browse tab list` to check reachability. Exit code 2 means Ardia is unreachable, so stop and ask Sandeep to open Ardia instead of retrying or switching browsers.
+- Reuse an existing tab matching the target site when Sandeep asks to work in their logged-in app; otherwise open a background tab and close tabs you opened (`--close` or `closeTabs()`). Leave Sandeep's active tab alone unless asked.
+- Prefer `ardia browse script --close` for multi-step flows and lightest readers (`here`, `snapshot -i`, `read`, `form`, `query`).
+- Ask before unasked sends, posts, purchases, or deletes. Only proceed without another prompt when the current request names both the action and target.
