@@ -1,8 +1,8 @@
 ---
-description: Personal code taste, YAGNI, read-only questions, and existing UI language
+description: Personal code taste, YAGNI, and read-only questions
 alwaysApply: true
 from: "sandy-stack initial commit"
-reviewed: 2026-12-12
+reviewed: 2026-12-28
 ---
 
 # Code taste
@@ -13,6 +13,5 @@ reviewed: 2026-12-12
 - **Human prompt wins** over AGENTS/rules defaults when they conflict. Say so briefly.
 - No destructive actions (kill/drop/force-push) unless explicit.
 - Comments: how it’s used, not play-by-play; keep in sync.
-- **UI:** matching the **existing design language** is very high priority.
 - Parallel agents/panes: declare file ownership up front.
 - After edits: finite targeted compile/build per hub stack docs. Test policy lives in `policy/AGENTS.md`. A focused regression test is required for a behavior fix, not for a refactor or a doc-only change.

@@ -28,7 +28,7 @@ A refresh imports upstream first, then re-applies the patches below. Check this 
 | `skills/poteto-help/SKILL.md` | pstack | Upstream GitHub doc links; control skills marked vendored | Avoids dead relative links. |
 | `skills/pr/SKILL.md` | mattpocock | `metadata.source` block with `mode: copy` | Records vendored copy. |
 | `skills/how/SKILL.md`, `why`, `tdd`, `typescript-best-practices` | pstack | Drop `disable-model-invocation: true` | Keeps them model-visible for routing skills. |
-| `skills/unslop/SKILL.md` | pstack | `alwaysApply: true` | Prose discipline stays always on. |
+| `skills/unslop/SKILL.md` | pstack | Drop `alwaysApply: true` | `rules/unslop.mdc` owns the always-on rule; the skill stays on-demand for its numbered catalog. |
 | `skills/ponytail/SKILL.md`, `skills/ponytail-review/SKILL.md` | DietrichGebert/ponytail | Add `disable-model-invocation: true` | Keeps both slash-only unless called explicitly. |
 | `skills/statechart/scripts/test/cli.test.ts` | pstack | `fs.realpathSync(second)` for symlink target | Fixes macOS `/var` -> `/private/var` relative symlink bug. |
 | `skills/statechart/scripts/test/render.test.ts` | pstack | Deleted (keep `render.slow.ts`) | Avoids running 500-chart fuzz rendering twice in default gate. |

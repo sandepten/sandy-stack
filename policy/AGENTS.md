@@ -13,7 +13,6 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 - **Human prompt wins**: treat AGENTS files and rules as defaults. If the user's ask conflicts, follow the user and say so briefly.
 - **Destructive actions**: do not kill processes, drop data, force-push, rewrite shared config, or mutate live data unless the current turn names that action and target.
 - **Comments**: describe how a function or type is used above its definition when helpful. Do not narrate every line. Keep comments in sync with code.
-- **UI and design**: following the existing design language of the screen or library is high priority. Match nearby patterns, tokens, and layout. Do not invent a new look.
 - **Parallel work**: when using multiple panes or agents, state file ownership up front so they do not collide.
 - **Verify**: after edits, run finite targeted checks that prove the real behavior, not just a typecheck or compile. A focused regression test is required for a behavior fix, not for a refactor or doc-only change.
 - **Unslop**: follow `rules/unslop.mdc`. Cut AI tells and em dashes. Use plain human language.

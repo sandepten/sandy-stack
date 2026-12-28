@@ -1,38 +1,29 @@
 ---
-description: The chat thread orchestrates and delegates widely; each delegate role's model target lives in one registry. Native subagent tools burn the orchestrator budget; delegate_task does not.
+description: Delegate widely via delegate_task using role targets from models.ts; keep the chat thread as orchestrator.
 alwaysApply: true
 from: "487c986 Replace tmux CLI worker rule with T3 subagent delegation"
-reviewed: 2026-11-17
+reviewed: 2026-12-28
 ---
 
 # T3 subagent delegation
 
-The chat thread is the **orchestrator**. Do not spend it on research loops, grepping a service, or implementing a spec that is already clear. Hand that work to a delegated subagent. A delegated subagent receives only the task prompt (no chat history), runs on the lane you choose, and supports the roles `implementation`, `research`, `review`, `design`, `test`, `general`.
+T3 Code's own orchestration instructions cover tool discovery, `orchestrator_capabilities`, review rounds, and top-level thread APIs. This rule keeps only hub-specific delegation policy.
 
-In a T3 session, `delegate_task` is the only delegation tool. Go straight to it; do not try a native `subagent` first. `delegate_task` is a separate child that does not spend the orchestrator budget, even when its model id matches this thread's. A native `subagent` is a last resort only when the harness has no T3 orchestration, and you must say so in the hand-back.
+In a T3 session, `delegate_task` is the only delegation tool; do not try a native `subagent` first. Native subagents inherit this thread's model and spend the orchestrator budget.
 
-`delegate_task` and `orchestrator_capabilities` are direct T3 tool calls, not catalog entries to hunt for. Call `orchestrator_capabilities` once first to resolve the lane target, then call `delegate_task` directly. T3 tools may load late, so if a name is not in your visible tool list, try the name once as a direct call before falling back to catalog `search`. Do not repeat discovery once the tool is found.
-
-**Delegate by default, and delegate wide.** Each role runs on the target defined for that role in `tools/opencode/delegation-guard/models.ts`, the single source of truth for delegate models. Split the work into every independent unit it divides into and run those subagents in parallel: one per question, per file group, per failing symptom, per review. Focused children finish sooner than one long in-thread loop.
-
-Resolve lane targets from `orchestrator_capabilities` at call time, and pass `search` for the lane, so the reply is one model entry instead of the whole provider catalog. Model ids change fast; the registry above is the only place a delegate model id belongs, so do not hard-code one anywhere else.
+**Delegate by default, and delegate wide.** Run independent units in parallel. Model targets live only in `tools/opencode/delegation-guard/models.ts`; name the role elsewhere and never hard-code a delegate model id or name. Resolve the target with `orchestrator_capabilities` using `search` for the lane.
 
 ## Worker lanes
 
 | Lane | Role(s) | Use for |
 |---|---|---|
-| Worker (default) | `research`, `implementation`, `test`, `general` | research, multi-file search, sweeps and inventories, find-the-call-site, implementation, tests, debugging loops, log/SQL triage, review of a diff against a brief. Spawn as many in parallel as the work splits into. |
-| Advisor / PR review | `review` | PR reviews, advisor passes, second opinions on a diff. Used one at a time for judgement rather than bulk work: one reviewer per PR or risky change. |
-| High intelligence | dynamic: this thread's provider and model, variant `high` | architecture calls, root-cause on a nasty bug, a worker that failed twice, attacking another worker's diff, review of a risky change. Still a `delegate_task`, not in-thread. Not in the registry, because it follows this thread. |
-| Copilot | dynamic: `acpRegistry_copilot` / `auto` | fallback worker or reviewer when the worker lane is capacity-limited. No effort knob. Leave options at defaults, or pass `mode: agent`. Not in the registry. |
+| Worker (default) | `research`, `implementation`, `test`, `general` | research, multi-file search, implementation, tests, debugging loops, log/SQL triage, diff review against a brief. |
+| Advisor / PR review | `review` | PR reviews, advisor passes, second opinions. One reviewer per PR or risky change. |
+| High intelligence | this thread's provider/model, variant `high` | architecture calls, hard root-cause bugs, a worker that failed twice, risky reviews. Still a `delegate_task`, not in-thread. |
 
-Route by the work, not by habit: most delegate volume is the worker lane, and the only reason to leave it is judgement that the task prompt cannot carry.
+**Reasoning never steps down.** Run each role at its registry variant, and the high-intelligence lane at `high`.
 
-A skill that prescribes a `subagent_type` or a pstack role line is translated to one of these lanes. The pstack model picker in `rules/pstack-models.mdc` never chooses a delegate in this hub; its roles are Cursor-native hints for effort, not model choices.
-
-**Reasoning never steps down.** Run each role at the variant its registry entry sets, and the high-intelligence lane at `high`. Do not drop a delegate to `none`, `low`, or `medium` to save budget. `antigravity` is out of rotation for now; do not route a lane to it.
-
-Exact target shape for a registry-backed lane. Fill `model` and `variant` from that role's entry in `tools/opencode/delegation-guard/models.ts`; `providerInstanceId` comes from the same entry:
+Use the object options shape for `delegate_task`:
 
 ```json
 {
@@ -42,43 +33,19 @@ Exact target shape for a registry-backed lane. Fill `model` and `variant` from t
 }
 ```
 
-The advisor / PR-review lane is the `review` role. Its target is its own registry entry, read the same way; there is no second reviewer model to keep in sync.
+If a primary target is unavailable, use `DELEGATE_FALLBACK_MODELS` from the same registry. If it aliases the primary, report the outage instead of retrying ad-hoc.
 
-Copy the pair from the registry entry, and confirm it against `orchestrator_capabilities` if it looks off. To change any delegate's model, edit `models.ts` only. Never restate a role's model id in a doc, skill, or prompt; name the role instead.
-
-If a role's primary target is unavailable, use the fallback target for the same role from `DELEGATE_FALLBACK_MODELS` in the same registry, at the variant that entry sets. Do not switch to an ad-hoc model.
-
-For the high-intelligence lane, read this thread's own `providerInstanceId` and model from the runtime info or `orchestrator_capabilities`, pass the same ids, and keep variant `high`.
+Translate Cursor skill `subagent_type: "<name>"` to a `delegate_task` prompt that tells the child to read `agents/<name>.md` first. `rules/pstack-models.mdc` is only for last-resort Cursor Task fallbacks.
 
 ## Mode
 
-Default `mode: "async"`, and start every independent child before ending the turn. The child's completion wakes this thread, so end the turn instead of polling or spawning a watcher. Use `mode: "wait"` only when the result is needed mid-turn. `waitTimedOut: true` means the parent budget elapsed, not that the child died; follow the returned `next` instruction. Do not poll `task_status`.
+Default to `mode: "async"`. Launch independent children before ending the turn and end the turn instead of polling. Do not poll `task_status`.
 
 ## Stay in this thread only for
 
-- Talking to Sandeep, splitting work, writing worker prompts, merging results
-- One or two targeted reads to resolve a merge conflict
-- A one-line fix already identified
-- **Paste-diff:** the prompt already has exact before/after strings and touches 3 files or fewer. Apply here; do not delegate a mechanical patch
-- **Fact checks:** "merged?", "on main?", "deployed version?", "row present in DB?" Use the CLI (`git merge-base`, host CLI, or a direct query) here. No LLM workers for those checks
-- **Mechanical dumps:** raw `rg`, `fd`, git, and kubectl with no LLM are fine here when the output is pasted straight into a worker prompt
+- Talking to Sandeep, splitting work, writing prompts, merging results
+- One or two targeted reads for a merge conflict, or a known one-line fix
+- Exact paste-diffs touching 3 files or fewer
+- Direct CLI fact checks ("merged?", "on main?", deployed version, DB row check) and raw dumps pasted into worker prompts
 
-## Delegate (default)
-
-Delegate when the next step is: research or how-does-X-work, multi-file search, implementation that still needs design judgment, log/SQL triage over a dump, reviews, or independent parallel tracks. Cut the work into the smallest units that run without touching the same files, and start one child per unit.
-
-Every task prompt must state: the exact cwd or worktree path, file ownership (never two writers on the same files), search scope, what the final answer must contain, and "finish in one run; do not ask questions; complete all commands, shells and children before ending the turn, and narrow the scan when the window is too short". For specialist playbooks, name the exact file to read first.
-
-## Review rounds
-
-Each review round is a new `delegate_task` whose prompt carries the original brief, prior findings, and unresolved objections. A PR review runs on the advisor lane. Track rounds by `taskId`, and use a distinct, stable `clientRequestId` per round. Never continue a review through the child's `childThreadId`; it is backing storage.
-
-## Native subagents
-
-Native subagent tools (explore, general, and harness agent adapters) run on the orchestrator's own provider and model, so they burn the same budget as this thread. Use `delegate_task` on the worker lane instead. Named specialists stay last resort: bugbot, security review, CI investigation, cloud work, or a specialist Sandeep names that needs harness MCP.
-
-Skills written in Cursor vocabulary prescribe `subagent_type: "<name>"`. Translate, never drop: run that step as `delegate_task` on a lane above and open the task prompt by telling the child to read `agents/<name>.md` in full first. The child gets no parent history and no skill preloads, so that read instruction is what carries the specialist's behavior across.
-
-## Top-level threads (rare)
-
-`t3_thread_launch` or `create_threads` only when Sandeep explicitly asks for separate or top-level threads. Set the workspace in `workspaceStrategy`: `{type: "worktree", baseRef, branch}` for a new one, `{type: "existing_worktree", worktreePath}` for an existing path, `{type: "root"}` for the main checkout. The task goes in `message`, not `prompt`. There is no idempotency key, so inspect `t3_thread_list` before retrying a launch whose response was lost.
+Delegate research, multi-file search, implementation needing design judgment, log/SQL triage, reviews, and parallel tracks. In each prompt, state cwd or worktree path, file ownership, search scope, expected output, and to finish in one run without asking questions.
