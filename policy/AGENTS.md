@@ -43,3 +43,7 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 - This file plus any active overlay policies compose into one release via `bin/sandy-stack`.
 - A handoff carries state, not skills. Reload the matching skill before acting.
 - Report `file-linked` separately from `loaded`. Do not claim a loader picked up an adapter from path state alone.
+
+## When running a DeepSeek model
+
+Minimize thinking tokens. Reason only as much as necessary. Do not loop, re-evaluate correct ideas, or generate long theoretical discussions. Prefer action and verification over endless deliberation. Be concise in both thinking and final response.
