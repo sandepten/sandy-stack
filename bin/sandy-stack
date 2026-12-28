@@ -822,6 +822,37 @@ def prune_old_releases(releases_root: Path, keep_name: str) -> None:
         shutil.rmtree(old, ignore_errors=True)
 
 
+HOOK_EXEC_RE = re.compile(r"""^\s*exec\s+["']?([^\s"']+/tools/bin/[^\s"']+)["']?""")
+
+
+def find_stale_hook_execs(workspace_root: Path, expected_prefix: Path) -> list[str]:
+    warnings: list[str] = []
+    if not workspace_root.is_dir():
+        return warnings
+    prefix = str(expected_prefix).rstrip("/") + "/"
+    for child in sorted(workspace_root.iterdir()):
+        hooks_dir = child / ".git" / "hooks"
+        if not child.is_dir() or not hooks_dir.is_dir():
+            continue
+        for hook in sorted(hooks_dir.iterdir()):
+            if not hook.is_file() or hook.suffix == ".sample":
+                continue
+            try:
+                text = hook.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for ln, line in enumerate(text.splitlines(), start=1):
+                if line.lstrip().startswith("#"):
+                    continue
+                match = HOOK_EXEC_RE.match(line)
+                if not match:
+                    continue
+                target = match.group(1)
+                if not target.startswith(prefix):
+                    warnings.append(f"stale hook exec: {child.name}/.git/hooks/{hook.name}:{ln}: {target} (expected under {prefix})")
+    return warnings
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     hub = load_hub_manifest(Path(args.repo).resolve())
     findings = verify_base(hub)
@@ -831,6 +862,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print(f"overlay ok: {ov.id} ({ov.root})")
         except HubError as exc:
             findings.append(str(exc))
+    if args.hooks_root:
+        adapters = load_adapters(hub.adapter_config)
+        state_root = expand_path("~/.local/state/sandy-stack")
+        if args.profile:
+            state_root = load_profile(expand_path(args.profile)).state_root
+        expected_tools = state_root / adapters["release"]["current"] / "tools" / "bin"
+        for root_arg in args.hooks_root:
+            for warn in find_stale_hook_execs(expand_path(root_arg), expected_tools):
+                print(f"WARNING: {warn}", file=sys.stderr)
     if findings:
         for item in findings:
             print(f"ERROR: {item}", file=sys.stderr)
@@ -994,6 +1034,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pv = sub.add_parser("verify", help="Validate base hub and optional overlays")
     pv.add_argument("--overlay", action="append", default=[])
+    pv.add_argument("--profile")
+    pv.add_argument("--hooks-root", action="append", default=[], help="Warn on git hooks execing /tools/bin/ paths outside releases/current/")
     pv.set_defaults(func=cmd_verify)
 
     pi = sub.add_parser("skills-index", help="Check or regenerate docs/SKILLS.md")

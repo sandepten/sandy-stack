@@ -121,6 +121,41 @@ class SandyStackTest(unittest.TestCase):
             findings = hub_cli.verify_base(hub)
             self.assertTrue(any("secretcorp" in f for f in findings), findings)
 
+    def test_find_stale_hook_execs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            expected = Path(td) / "state" / "releases" / "current" / "tools" / "bin"
+
+            good_hooks = ws / "good-repo" / ".git" / "hooks"
+            good_hooks.mkdir(parents=True)
+            (good_hooks / "pre-push").write_text(
+                f"#!/bin/sh\n# pre-push-hook: managed by old/tools/bin/pre-push-hook.sh\nexec '{expected}/pre-push-hook.sh' hook\n",
+                encoding="utf-8",
+            )
+            (good_hooks / "pre-push.sample").write_text(
+                "#!/bin/sh\nexec /old/hub/tools/bin/pre-push-hook.sh hook\n",
+                encoding="utf-8",
+            )
+
+            stale_hooks = ws / "stale-repo" / ".git" / "hooks"
+            stale_hooks.mkdir(parents=True)
+            (stale_hooks / "pre-push").write_text(
+                "#!/bin/sh\nexec /old/hub/tools/bin/ui-check-hook.py hook\n",
+                encoding="utf-8",
+            )
+
+            custom_hooks = ws / "custom-repo" / ".git" / "hooks"
+            custom_hooks.mkdir(parents=True)
+            (custom_hooks / "pre-push").write_text(
+                "#!/bin/sh\nexec /usr/local/bin/custom-hook\n",
+                encoding="utf-8",
+            )
+
+            warnings = hub_cli.find_stale_hook_execs(ws, expected)
+            self.assertEqual(len(warnings), 1, warnings)
+            self.assertIn("stale-repo/.git/hooks/pre-push:2", warnings[0])
+            self.assertIn("/old/hub/tools/bin/ui-check-hook.py", warnings[0])
+
     def test_deterministic_compose_and_conflict_rules(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
