@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -97,6 +98,7 @@ class Profile:
     overlays: tuple[Path, ...]
     enabled_harnesses: tuple[str, ...] | None
     extra_policy_links: tuple[Path, ...]
+    exclude_skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -229,7 +231,8 @@ def load_profile(profile_path: Path) -> Profile:
     harnesses_raw = data.get("enabled_harnesses")
     enabled_harnesses = None if harnesses_raw is None else tuple(str(x) for x in harnesses_raw)
     extra_policy_links = tuple(expand_path(str(x)) for x in data.get("extra_policy_links", []))
-    return Profile(prof_id, state_root, overlays, enabled_harnesses, extra_policy_links)
+    exclude_skills = tuple(str(x).strip() for x in data.get("exclude_skills", []) if str(x).strip())
+    return Profile(prof_id, state_root, overlays, enabled_harnesses, extra_policy_links, exclude_skills)
 
 
 def load_adapters(path: Path) -> dict[str, Any]:
@@ -529,7 +532,12 @@ def merge_file_tree(
             provenance[key] = owner
 
 
-def compose_release(hub: HubManifest, overlays: tuple[OverlayManifest, ...], out_dir: Path) -> dict[str, Any]:
+def compose_release(
+    hub: HubManifest,
+    overlays: tuple[OverlayManifest, ...],
+    out_dir: Path,
+    exclude_skills: tuple[str, ...] = (),
+) -> dict[str, Any]:
     out = out_dir.resolve()
     if out.exists():
         shutil.rmtree(out)
@@ -632,6 +640,14 @@ def compose_release(hub: HubManifest, overlays: tuple[OverlayManifest, ...], out
                 (wrapper_dir / agent_file.name).write_text(wrapped, encoding="utf-8")
 
     # Regenerate composed skill index inside the release
+    if exclude_skills and (out / "skills").is_dir():
+        for item in sorted((out / "skills").iterdir()):
+            if any(fnmatch.fnmatchcase(item.name, pat) for pat in exclude_skills):
+                if item.is_dir() and not item.is_symlink():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+                provenance.pop(f"skills/{item.name}", None)
     composed_skills = collect_skills(out)
     (out / SKILL_INDEX_REL).parent.mkdir(parents=True, exist_ok=True)
     (out / SKILL_INDEX_REL).write_text(render_skill_index(composed_skills), encoding="utf-8")
@@ -900,12 +916,14 @@ def cmd_skills_index(args: argparse.Namespace) -> int:
 def cmd_render(args: argparse.Namespace) -> int:
     hub = load_hub_manifest(Path(args.repo).resolve())
     overlay_paths: list[Path] = []
+    exclude_skills: tuple[str, ...] = ()
     if args.profile:
         prof = load_profile(expand_path(args.profile))
         overlay_paths.extend(prof.overlays)
+        exclude_skills = prof.exclude_skills
     overlay_paths.extend(expand_path(p) for p in args.overlay)
     overlays = tuple(load_overlay(p) for p in overlay_paths)
-    meta = compose_release(hub, overlays, expand_path(args.out))
+    meta = compose_release(hub, overlays, expand_path(args.out), exclude_skills=exclude_skills)
     print(json.dumps({"out": str(expand_path(args.out).resolve()), "digest": meta["digest"], "counts": meta["counts"]}))
     return 0
 
@@ -932,7 +950,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     with tempfile.TemporaryDirectory(prefix="sandy-stack-stage-") as td:
         stage = Path(td) / "release"
-        meta = compose_release(hub, overlays, stage)
+        meta = compose_release(hub, overlays, stage, exclude_skills=profile.exclude_skills)
         digest = meta["digest"]
         release_dir = releases_root / digest
 

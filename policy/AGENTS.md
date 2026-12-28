@@ -35,7 +35,7 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 
 - Run Python snippets through `tools/bin/run-py.sh` instead of inline `-c`.
 - Never commit credential values, auth files, kubeconfigs, or machine-local tokens into shared repos. Keep them untracked or inside machine-local secret stores.
-- Never edit generated adapter paths (`~/AGENTS.md`, `~/.agents/skills/`, `~/.cursor/rules/`) directly. Edit `sandy-stack` or the active overlay, commit, and re-run `bin/sandy-stack sync --profile <profile> --apply`.
+- Never edit generated adapter paths (`~/AGENTS.md`, `~/.agents/skills/`, `~/.cursor/rules/`) directly. Whenever you change `sandy-stack` or an overlay, always verify, commit, and push each modified repository (do not leave edits uncommitted or unpushed), then re-run `bin/sandy-stack sync --profile <profile> --apply`.
 
 ## Multi-harness
 

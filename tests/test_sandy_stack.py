@@ -274,6 +274,39 @@ class SandyStackTest(unittest.TestCase):
             meta = hub_cli.compose_release(hub, (ov,), Path(td) / "composed")
             self.assertGreater(meta["counts"]["skills"], 84)
 
+    def test_profile_exclude_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            base = make_base(t / "base")
+            (base / "skills" / "gws-gmail").mkdir(parents=True)
+            (base / "skills" / "gws-gmail" / "SKILL.md").write_text(
+                "---\nname: gws-gmail\ndescription: Gmail skill excluded by profile glob.\n---\nBody\n",
+                encoding="utf-8",
+            )
+            ov = make_overlay(t / "ov")
+            profile_path = t / "profile.toml"
+            profile_path.write_text(
+                f'schema = "sandy-stack.profile.v1"\n'
+                f'id = "test-exclude"\n'
+                f'state_root = "{t / "state"}"\n'
+                f'overlays = ["{ov}"]\n'
+                f'exclude_skills = ["gws-*"]\n',
+                encoding="utf-8",
+            )
+            prof = hub_cli.load_profile(profile_path)
+            self.assertEqual(prof.exclude_skills, ("gws-*",))
+            meta = hub_cli.compose_release(
+                hub_cli.load_hub_manifest(base),
+                (hub_cli.load_overlay(ov),),
+                t / "out",
+                exclude_skills=prof.exclude_skills,
+            )
+            self.assertFalse((t / "out" / "skills" / "gws-gmail").exists())
+            self.assertTrue((t / "out" / "skills" / "demo-skill").is_dir())
+            self.assertTrue((t / "out" / "skills" / "work-skill").is_dir())
+            self.assertNotIn("skills/gws-gmail", meta["provenance"])
+            self.assertEqual(meta["counts"]["skills"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
