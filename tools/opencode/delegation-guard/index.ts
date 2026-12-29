@@ -6,7 +6,7 @@
 // Delegate targets come from ./models.ts, the single source of truth for
 // the model each role runs on. This file names roles only.
 
-import { targetJson } from "./models.ts";
+import { highIntelligenceTargetJson, targetJson } from "./models.ts";
 
 const T3_SESSION = Boolean(process.env.T3CODE_CLI_PATH);
 
@@ -17,6 +17,7 @@ const MESSAGE = [
   "A native subagent inherits this thread's model and spends the orchestrator budget.",
   `Pass target ${targetJson("research")} for research, ${targetJson("implementation")} for implementation, and ${targetJson("test")} for tests.`,
   `Use target ${targetJson("review")} for exactly one review per PR.`,
+  `Use target ${highIntelligenceTargetJson()} for tasks that need more thinking (architecture, hard root-cause bugs, a worker that failed twice).`,
   "If the primary target is unavailable, check DELEGATE_FALLBACK_MODELS in tools/opencode/delegation-guard/models.ts; if it matches the primary, report the outage instead of retrying the same model.",
   "Role targets are defined in tools/opencode/delegation-guard/models.ts.",
 ].join(" ");

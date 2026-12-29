@@ -21,9 +21,9 @@ When an OpenCode-hosted session drives T3, these tools live behind `execute`: ca
 |---|---|---|
 | Worker (default) | `research`, `implementation`, `test`, `general` | research, multi-file search, implementation, tests, debugging loops, log/SQL triage, diff review against a brief. |
 | Advisor / PR review | `review` | PR reviews, advisor passes, second opinions. One reviewer per PR or risky change. |
-| High intelligence | this thread's provider/model, variant `high` | architecture calls, hard root-cause bugs, a worker that failed twice, risky reviews. Still a `delegate_task`, not in-thread. |
+| High intelligence | `HIGH_INTELLIGENCE_TARGET` from the registry, with the role that fits the work (often `general` or `review`) | architecture calls, hard root-cause bugs, a worker that failed twice, risky reviews. Use it only when the task needs more thinking; all other work uses the default role target. Still a `delegate_task`, not in-thread. |
 
-**Reasoning never steps down.** Run each role at its registry variant, and the high-intelligence lane at `high`.
+**Reasoning never steps down.** Run each role and lane at the variant its registry entry sets.
 
 Use the object options shape for `delegate_task`:
 

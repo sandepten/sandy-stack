@@ -11,7 +11,7 @@ REGISTRY = REGISTRY_PATH.read_text(encoding="utf-8")
 GUARD = (REPO_ROOT / "tools" / "opencode" / "delegation-guard" / "index.ts").read_text(encoding="utf-8")
 
 EXPECTED_ROLES = {"research", "implementation", "review", "design", "test", "general"}
-REGISTRY_MODEL_IDS = set(re.findall(r"\bopencode(?:-go)?/[a-z0-9.\-]+", REGISTRY))
+REGISTRY_MODEL_IDS = set(re.findall(r"\b(?:opencode(?:-go)?|vercel/deepseek)/[a-z0-9.\-]+", REGISTRY))
 REGISTRY_NAMES = set(re.findall(r'name: "([^"]+)"', REGISTRY))
 
 
@@ -40,11 +40,16 @@ class T3SubagentsRuleTests(unittest.TestCase):
         self.assertEqual(registry_roles("DELEGATE_FALLBACK_MODELS"), EXPECTED_ROLES)
         self.assertEqual(
             REGISTRY_MODEL_IDS,
-            {"opencode-go/muse-ember-1.1"},
+            {"opencode-go/muse-ember-1.1", "vercel/deepseek/deepseek-v4.1-flash-1214"},
         )
         self.assertTrue(REGISTRY_NAMES, "registry must name each model")
         self.assertRegex(REGISTRY, r'providerInstanceId: "[^"]+"')
         self.assertRegex(REGISTRY, r'variant: "[^"]+"')
+
+    def test_high_intelligence_lane_has_its_own_target(self) -> None:
+        self.assertIn("export const HIGH_INTELLIGENCE_TARGET", REGISTRY)
+        self.assertIn("DEEPSEEK_V4_1_FLASH_1214_MAX", REGISTRY)
+        self.assertIn("highIntelligenceTargetJson", GUARD)
 
     def test_no_delegate_model_is_named_outside_the_registry(self) -> None:
         consumers = {
