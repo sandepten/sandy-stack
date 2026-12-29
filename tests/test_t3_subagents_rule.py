@@ -73,6 +73,15 @@ class T3SubagentsRuleTests(unittest.TestCase):
         self.assertIn("`delegate_task` is the only delegation tool", RULE)
         self.assertIn("do not try a native `subagent` first", RULE)
         self.assertNotIn("The harness's generic hint", RULE)
+        self.assertIn("T3 Code's injected orchestration block", RULE)
+        self.assertIn("That bullet does not apply in this hub", RULE)
+        self.assertIn("overridden by this rule", RULE)
+
+    def test_guard_overrides_the_generic_t3_subagent_instruction_in_context(self) -> None:
+        self.assertIn('ctx.session.hook("context"', GUARD)
+        self.assertIn("## Hub delegation override", GUARD)
+        self.assertIn("Never call the native `subagent`", GUARD)
+        self.assertIn("T3 Code orchestration instructions above", GUARD)
 
     def test_contradictory_native_child_cost_claim_is_removed(self) -> None:
         self.assertNotIn("rejected by the delegation guard", RULE)

@@ -29,6 +29,14 @@ class DelegationGuardError extends Error {
   }
 }
 
+const CONTEXT_OVERRIDE = [
+  "",
+  "## Hub delegation override",
+  "",
+  "In this T3 session, `delegate_task` is the only subagent tool. Never call the native `subagent`, `Agent`, or `spawn_agent` tool, even though the generic T3 Code orchestration instructions above say to use a native tool for your own provider. `hub.delegation-guard` rejects native calls with an error. Use T3 `delegate_task` for every child; if it is not listed directly, find it with `search` and call it through `execute`.",
+  "",
+].join("\n");
+
 const guard = {
   id: "hub.delegation-guard",
   async setup(ctx: any) {
@@ -39,6 +47,11 @@ const guard = {
       if (typeof event?.tool !== "string") return;
       if (event.tool.toLowerCase() !== BLOCKED) return;
       throw new DelegationGuardError(MESSAGE);
+    });
+    await ctx.session.hook("context", (event: any) => {
+      if (typeof event?.system !== "string") return;
+      if (event.system.includes("## Hub delegation override")) return;
+      event.system += CONTEXT_OVERRIDE;
     });
   },
 };

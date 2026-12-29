@@ -44,7 +44,7 @@ Every hook returns a registration whose `dispose()` removes it.
 
 ## The delegation guard
 
-`tools/opencode/delegation-guard/index.ts` rejects the native `subagent` tool in a T3 session, where `delegate_task` exists and native children spend the orchestrator budget. Its sibling `models.ts` is the single source of truth for the model each delegate role runs on; the guard builds its `delegate_task` targets from there, and docs name roles rather than repeating model ids. Currently `DELEGATE_FALLBACK_MODELS` aliases the primary target because no distinct fallback model is configured; report an outage rather than retrying the same model.
+`tools/opencode/delegation-guard/index.ts` rejects the native `subagent` tool in a T3 session, where `delegate_task` exists and native children spend the orchestrator budget. `policy/AGENTS.md` and `rules/t3-subagents.mdc` explicitly override T3 Code's generic "use your native tool" bullet so agents call `delegate_task` directly instead of hitting the guard error. Its sibling `models.ts` is the single source of truth for the model each delegate role runs on; the guard builds its `delegate_task` targets from there, and docs name roles rather than repeating model ids. Currently `DELEGATE_FALLBACK_MODELS` aliases the primary target because no distinct fallback model is configured; report an outage rather than retrying the same model.
 
 `bin/sandy-stack sync --profile <profile> --apply` links `~/.config/opencode/plugins/delegation-guard` (plus any overlay plugins) through `releases/current/tools/opencode/<name>` so uncommitted edits never break OpenCode. Do not symlink directly to the mutable checkout.
 

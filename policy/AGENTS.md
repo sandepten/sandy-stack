@@ -27,7 +27,7 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 ## Delegation
 
 - The chat thread orchestrates; it does not run long research loops.
-- In a T3 session, use `delegate_task` instead of native subagent calls so work does not burn the orchestrator budget. See `rules/t3-subagents.mdc`.
+- **T3 Code: `delegate_task` only.** In a T3 session, use `delegate_task` instead of native subagent calls so work does not burn the orchestrator budget. Never call the native `subagent`/`Agent`/`spawn_agent` tool, even when the generic T3 orchestration prompt says to use a native tool for your own provider: that bullet is overridden here, and `hub.delegation-guard` rejects native calls with an error. If `delegate_task` is not listed directly, find it with `search` and call it through `execute`; call `orchestrator_capabilities` once first. See `rules/t3-subagents.mdc`.
 - Delegate model targets by role live in `tools/opencode/delegation-guard/models.ts` only. Name the role elsewhere; never restate its model id.
 - Default to `mode: "async"` and launch independent children in parallel. End the turn instead of polling.
 
