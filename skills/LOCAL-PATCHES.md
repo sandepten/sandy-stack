@@ -1,6 +1,6 @@
 # Local patches on imported skills
 
-Most skills under `skills/` are vendored from six upstream packs:
+Most skills under `skills/` are vendored from seven upstream packs:
 
 - `https://github.com/cursor/plugins/tree/main/pstack`
 - `https://github.com/cursor/plugins/tree/main/cursor-team-kit`
@@ -8,6 +8,7 @@ Most skills under `skills/` are vendored from six upstream packs:
 - `https://github.com/DietrichGebert/ponytail`
 - `https://github.com/googleworkspace/cli` (`skills/`, 69 skills kept from v0.22.5 / `a03c82b`; dropped admin-reports, chat, classroom, keep, events, modelarmor, shared-drive, and chat-dependent/admin personas)
 - `https://github.com/anomalyco/blood` (`skills/blood/`, vendored unchanged from the v0.0.24 toolchain archive)
+- `https://github.com/janestreet/agent_skills` (`skills/socratic-tutor/`, vendored unchanged)
 
 A refresh imports upstream first, then re-applies the patches below. Check this list before and after every refresh so local patches are not silently overwritten.
 
