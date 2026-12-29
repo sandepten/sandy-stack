@@ -1,4 +1,4 @@
-// Rejects the native subagent tool in a T3 session, where delegate_task exists.
+// Rejects native subagent tools in a T3 session, where delegate_task exists.
 // A native child inherits this thread's model and spends the orchestrator
 // budget, so the call is never the right one there. Outside T3 the guard does
 // nothing, because a harness without orchestration has no other lane.
@@ -10,7 +10,7 @@ import { highIntelligenceTargetJson, targetJson } from "./models.ts";
 
 const T3_SESSION = Boolean(process.env.T3CODE_CLI_PATH);
 
-const BLOCKED = "subagent";
+const BLOCKED = new Set(["subagent", "agent", "spawn_agent"]);
 
 const MESSAGE = [
   "Use delegate_task, not the native subagent tool.",
@@ -45,7 +45,7 @@ const guard = {
       // Only a recognised blocked name throws. Anything unexpected passes, so a
       // shape change in the event cannot take unrelated tools away.
       if (typeof event?.tool !== "string") return;
-      if (event.tool.toLowerCase() !== BLOCKED) return;
+      if (!BLOCKED.has(event.tool.toLowerCase())) return;
       throw new DelegationGuardError(MESSAGE);
     });
     await ctx.session.hook("context", (event: any) => {

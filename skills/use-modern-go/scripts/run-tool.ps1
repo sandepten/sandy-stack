@@ -81,7 +81,6 @@ if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
         $stagedBinary = "$binaryPath.tmp.$PID"
         Move-Item -LiteralPath $tmpBinary -Destination $stagedBinary -Force
         Move-Item -LiteralPath $stagedBinary -Destination $binaryPath -Force
-        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     } finally {
         Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }

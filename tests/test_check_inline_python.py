@@ -82,6 +82,28 @@ class MatcherTests(unittest.TestCase):
     def test_attached_c_flag_is_flagged(self):
         self.assertEqual(len(tool.find_inline("python3 -c'print(1)'")), 1)
 
+    def test_interpreter_flags_before_c_or_stdin_are_flagged(self):
+        commands = [
+            "python3 -u -c 'print(1)'",
+            "python3 -W ignore -c 'print(1)'",
+            "python3 -B - <<'PY'",
+            "python3 <<'EOF'",
+            "cat x | python3",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(len(tool.find_inline(command)), 1)
+
+    def test_run_py_mentions_do_not_hide_other_inline_python(self):
+        commands = [
+            "echo run-py.sh; python3 -c 'print(1)'",
+            "python3 -c 'print(\"run-py.sh\")'",
+            "python3 -c 'print(1)' # run-py.sh",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(len(tool.find_inline(command)), 1)
+
 
 class CliTests(unittest.TestCase):
     def test_cli_reports_a_hit(self):
@@ -178,6 +200,61 @@ class CliTests(unittest.TestCase):
                 code = tool.main(["--t3-db", str(path), "--t3-thread", "thr_abc"])
             self.assertEqual(code, 1)
             self.assertIn("thread thr_abc123: 1 inline python call", output.getvalue())
+
+    def test_usage_errors_exit_with_code_two(self):
+        with self.assertRaises(SystemExit) as missing:
+            tool.main(["--db", "/nonexistent/opencode.db", "--session", "ses_test"])
+        self.assertEqual(missing.exception.code, 2)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session.db"
+            db = sqlite3.connect(path)
+            db.execute("create table session_v2 (id text primary key, title text, time_created text)")
+            db.commit()
+            db.close()
+            with self.assertRaises(SystemExit) as unknown:
+                tool.main(["--db", str(path), "--session", "ses_missing"])
+        self.assertEqual(unknown.exception.code, 2)
+
+    def test_like_prefix_escapes_underscore_wildcard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session.db"
+            db = sqlite3.connect(path)
+            db.execute("create table session_v2 (id text primary key, title text, time_created text)")
+            db.execute("create table session_message (id text, session_id text, seq integer, type text)")
+            db.execute("create table session_part (message_id text, ordinal integer, type text, data text)")
+            db.execute("insert into session_v2 values ('ses_1', 'target', '2026-01-02')")
+            db.execute("insert into session_v2 values ('sesX1', 'decoy', '2026-01-01')")
+            db.commit()
+            db.close()
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = tool.main(["--db", str(path), "--session", "ses_"])
+            self.assertEqual(code, 0)
+            self.assertIn("session ses_1", output.getvalue())
+
+    def test_null_state_input_is_ignored(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session.db"
+            db = sqlite3.connect(path)
+            db.execute("create table session_v2 (id text primary key, title text, time_created text)")
+            db.execute("create table session_message (id text, session_id text, seq integer, type text)")
+            db.execute("create table session_part (message_id text, ordinal integer, type text, data text)")
+            db.execute("insert into session_v2 values ('ses_test', 'test', '2026-01-01')")
+            db.execute("insert into session_message values ('m1', 'ses_test', 1, 'assistant')")
+            db.execute(
+                "insert into session_part values ('m1', 1, 'tool', ?)",
+                (json.dumps({"name": "shell", "state": {"input": None}}),),
+            )
+            db.commit()
+            db.close()
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                code = tool.main(["--db", str(path), "--session", "ses_test"])
+            self.assertEqual(code, 0)
+            self.assertIn("0 inline python call", output.getvalue())
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ChecksUnavailable,
+  GhGitHubReader,
   WatcherQueryError,
   buildReviewThreads,
   mapRollupNode,
@@ -17,6 +18,7 @@ import {
   resolveReviewThreads,
 } from "./github.ts";
 import {
+  defaultPullRequestFacts,
   fakeReader,
   failedCheck,
   passingCheck,
@@ -82,6 +84,31 @@ describe("checks fallback chain", () => {
       ChecksUnavailable
     );
     expect(reader.calls).toEqual(["checksFastPath", "checkRollupPage:null"]);
+  });
+
+  it("keeps the fast-path parse error in an unusable result", () => {
+    const directory = mkdtempSync(join(tmpdir(), "watch-pr-checks-"));
+    try {
+      writeFileSync(join(directory, "gh"), `#!/bin/sh
+printf 'not json\\n'
+`, { mode: 0o755 });
+      const program = `import { GhGitHubReader } from ${JSON.stringify(import.meta.dir + "/github.ts")};
+        console.log(JSON.stringify(await new GhGitHubReader().checksFastPath(${JSON.stringify(context)})));`;
+      const child = spawnSync(process.execPath, ["-e", program], {
+        encoding: "utf8", timeout: 2000,
+        env: { ...process.env, PATH: directory + ":" + process.env.PATH },
+      });
+      expect(child.error).toBeUndefined();
+      expect(child.status).toBe(0);
+      const result = JSON.parse(child.stdout) as {
+        kind: string;
+        stderr: string;
+      };
+      expect(result.kind).toBe("unusable");
+      expect(result.stderr).toContain("gh pr checks:");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 
@@ -177,17 +204,7 @@ describe("rollup node mapping", () => {
 });
 
 describe("closed enum parsing", () => {
-  const rawPullRequest = {
-    mergeable: "MERGEABLE",
-    mergeStateStatus: "CLEAN",
-    reviewDecision: "APPROVED",
-    headRefOid: "head",
-    headRefName: "feature",
-    baseRefName: "main",
-    state: "OPEN",
-    mergedAt: null,
-    isDraft: false,
-  };
+  const { context: _context, ...rawPullRequest } = defaultPullRequestFacts;
 
   it("accepts mergeStateStatus CONFLICTING", () => {
     expect(
@@ -469,15 +486,42 @@ describe("context and stack discovery", () => {
     expect(JSON.parse(child.stdout).map((item: { number: number }) => item.number)).toEqual([42]);
   });
 
+  it("terminates when a same-repo PR uses its own head as base", () => {
+    const program = `import { orderStack } from ${JSON.stringify(import.meta.dir + "/github.ts")};
+      console.log(JSON.stringify(orderStack(${JSON.stringify(context)}, [
+        { number: 42, headRefName: "feature", baseRefName: "feature", isCrossRepository: false }
+      ])));`;
+    const child = spawnSync(process.execPath, ["-e", program], { encoding: "utf8", timeout: 2000 });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(JSON.parse(child.stdout).map((item: { number: number }) => item.number)).toEqual([42]);
+  });
+
+  it("terminates when same-repo PRs form a base cycle", () => {
+    const program = `import { orderStack } from ${JSON.stringify(import.meta.dir + "/github.ts")};
+      console.log(JSON.stringify(orderStack(${JSON.stringify(context)}, [
+        { number: 41, headRefName: "one", baseRefName: "two", isCrossRepository: false },
+        { number: 42, headRefName: "two", baseRefName: "one", isCrossRepository: false }
+      ])));`;
+    const child = spawnSync(process.execPath, ["-e", program], { encoding: "utf8", timeout: 2000 });
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(
+      JSON.parse(child.stdout)
+        .map((item: { number: number }) => item.number)
+        .sort()
+    ).toEqual([41, 42]);
+  });
+
   it("requests and parses fork identity from gh before stack discovery", () => {
     const directory = mkdtempSync(join(tmpdir(), "watch-pr-fork-"));
     try {
       writeFileSync(join(directory, "gh"), `#!/bin/sh
 case "$*" in
-  *number,headRefName,baseRefName,isCrossRepository*) ;;
+  *OpenPullRequests*) ;;
   *) exit 2 ;;
 esac
-printf '%s\\n' '[{"number":42,"headRefName":"feature","baseRefName":"main","isCrossRepository":true}]'
+printf '%s\\n' '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":42,"headRefName":"feature","baseRefName":"main","isCrossRepository":true}]}}}}'
 `, { mode: 0o755 });
       const program = `import { GhGitHubReader } from ${JSON.stringify(import.meta.dir + "/github.ts")};
         console.log(JSON.stringify(await new GhGitHubReader().openPullRequests({ owner: "owner", repo: "repo" })));`;
@@ -489,6 +533,37 @@ printf '%s\\n' '[{"number":42,"headRefName":"feature","baseRefName":"main","isCr
       expect(child.status).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual([
         { number: 42, headRefName: "feature", baseRefName: "main", isCrossRepository: true },
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("paginates every open pull request page", () => {
+    const directory = mkdtempSync(join(tmpdir(), "watch-pr-open-pages-"));
+    try {
+      writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$*" in
+  *after=next*)
+    printf '%s\\n' '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"number":43,"headRefName":"second","baseRefName":"feature","isCrossRepository":false}]}}}}'
+    ;;
+  *OpenPullRequests*)
+    printf '%s\\n' '{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"number":42,"headRefName":"feature","baseRefName":"main","isCrossRepository":false}]}}}}'
+    ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+      const program = `import { GhGitHubReader } from ${JSON.stringify(import.meta.dir + "/github.ts")};
+        console.log(JSON.stringify(await new GhGitHubReader().openPullRequests({ owner: "owner", repo: "repo" })));`;
+      const child = spawnSync(process.execPath, ["-e", program], {
+        encoding: "utf8", timeout: 2000,
+        env: { ...process.env, PATH: directory + ":" + process.env.PATH },
+      });
+      expect(child.error).toBeUndefined();
+      expect(child.status).toBe(0);
+      expect(JSON.parse(child.stdout)).toEqual([
+        { number: 42, headRefName: "feature", baseRefName: "main", isCrossRepository: false },
+        { number: 43, headRefName: "second", baseRefName: "feature", isCrossRepository: false },
       ]);
     } finally {
       rmSync(directory, { recursive: true, force: true });

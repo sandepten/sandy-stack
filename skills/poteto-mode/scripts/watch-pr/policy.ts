@@ -598,12 +598,7 @@ export function applyQueueSnapshot(
       state: { ...base, work: { kind: "whole-stack-sweep", remaining } },
       completedSweepRows: null,
     };
-  const rows = nonEmpty(
-    state.queue.flatMap((context) => {
-      const row = snapshots.get(context.number);
-      return row === undefined ? [] : [row];
-    })
-  );
+  const rows = nonEmpty(orderedRows(base));
   if (rows === null || rows.length !== state.queue.length)
     throw new Error("sweep completed without every snapshot");
   return {

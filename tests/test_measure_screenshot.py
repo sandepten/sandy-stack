@@ -1,10 +1,14 @@
 """Tests for the screenshot measurement tool."""
 import importlib.util
+import io
 import struct
+import sys
 import tempfile
 import unittest
 import zlib
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 HUB = Path(__file__).resolve().parents[1]
 
@@ -93,6 +97,21 @@ class MeasureScreenshotTests(unittest.TestCase):
             write_png(path, width, height, bytes(pixels))
             frame = measure.Frame(str(path))
         self.assertEqual(measure.bands(frame, 100, 120, 140, 0.35), [(2, 5)])
+
+    def test_docstring_names_only_real_cli_flags(self) -> None:
+        measure = load_tool("measure-screenshot.py")
+        self.assertNotIn("--band-y", measure.__doc__)
+        self.assertNotIn("--columns", measure.__doc__)
+
+    def test_removed_columns_alias_is_rejected(self) -> None:
+        measure = load_tool("measure-screenshot.py")
+        stderr = io.StringIO()
+        argv = ["measure-screenshot.py", "shot.png", "--columns"]
+        with mock.patch.object(sys, "argv", argv), redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as caught:
+                measure.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("unrecognized arguments: --columns", stderr.getvalue())
 
 
 if __name__ == "__main__":

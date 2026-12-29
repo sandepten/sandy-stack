@@ -14,7 +14,7 @@ import stat
 import sys
 import tempfile
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,8 @@ MANIFEST_REL = "hub.toml"
 OVERLAY_REL = "overlay.toml"
 KEEP_RELEASES = 5
 
+FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n", re.DOTALL)
+
 CREDENTIAL_PATTERNS = (
     re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"),
     re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
@@ -41,6 +43,7 @@ CREDENTIAL_PATTERNS = (
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"),
     re.compile(r"://[^\s/:@]+:[^\s/@]+@"),
+    re.compile(r"(?:Bearer|Basic)\s+[A-Za-z0-9+/_=.-]{12,}", re.IGNORECASE),
     re.compile(r"DefaultEndpoints" r"Protocol=.*AccountKey=", re.IGNORECASE),
 )
 
@@ -245,7 +248,7 @@ def load_adapters(path: Path) -> dict[str, Any]:
 
 
 def parse_frontmatter(text: str) -> dict[str, str]:
-    match = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", text, re.DOTALL)
+    match = FRONTMATTER_RE.match(text)
     if not match:
         return {}
     values: dict[str, str] = {}
@@ -275,15 +278,11 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return values
 
 
-def strip_frontmatter(text: str) -> str:
-    match = re.match(r"^---\r?\n.*?\r?\n---\r?\n", text, re.DOTALL)
-    return text[match.end():].lstrip("\r\n") if match else text
-
-
 def render_agent_wrapper(text: str, name: str) -> str:
     fm = parse_frontmatter(text)
     desc = " ".join(fm.get("description", "").split()) or f"Agent {name}"
-    body = strip_frontmatter(text)
+    match = FRONTMATTER_RE.match(text)
+    body = text[match.end():].lstrip("\r\n") if match else text
     return f"---\ndescription: {json.dumps(desc)}\nmode: subagent\n---\n\n{body}"
 
 
@@ -479,6 +478,24 @@ def copy_entry(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst, follow_symlinks=False)
 
 
+def _copy_with_provenance(
+    src: Path,
+    dst: Path,
+    key: str,
+    category: str,
+    owner: str,
+    overrides: frozenset[str],
+    provenance: dict[str, str],
+) -> None:
+    if key in provenance and key not in overrides and category not in overrides:
+        raise HubError(
+            f"conflict on {key}: owned by {provenance[key]} and {owner}. "
+            f"Add {key!r} to overrides in {owner}'s overlay.toml to replace it."
+        )
+    copy_entry(src, dst)
+    provenance[key] = owner
+
+
 def merge_named_dir(
     src_dir: Path,
     dst_dir: Path,
@@ -496,13 +513,7 @@ def merge_named_dir(
         if item.name in skips or item.name in IGNORE_DIRS:
             continue
         key = f"{category}/{item.name}"
-        if key in provenance and key not in overrides and category not in overrides:
-            raise HubError(
-                f"conflict on {key}: owned by {provenance[key]} and {owner}. "
-                f"Add {key!r} to overrides in {owner}'s overlay.toml to replace it."
-            )
-        copy_entry(item, dst_dir / item.name)
-        provenance[key] = owner
+        _copy_with_provenance(item, dst_dir / item.name, key, category, owner, overrides, provenance)
 
 
 def merge_file_tree(
@@ -512,6 +523,7 @@ def merge_file_tree(
     owner: str,
     overrides: frozenset[str],
     provenance: dict[str, str],
+    skip_rel: str | None = None,
 ) -> None:
     if not src_dir.is_dir():
         return
@@ -521,15 +533,44 @@ def merge_file_tree(
         for name in sorted(files):
             src = cur_p / name
             rel = src.relative_to(src_dir).as_posix()
+            if skip_rel and (rel == skip_rel or rel.startswith(skip_rel + "/")):
+                continue
             key = f"{prefix}/{rel}"
-            if key in provenance and key not in overrides and prefix not in overrides:
-                raise HubError(
-                    f"conflict on {key}: owned by {provenance[key]} and {owner}. "
-                    f"Add {key!r} to overrides in {owner}'s overlay.toml to replace it."
-                )
-            dst = dst_dir / rel
-            copy_entry(src, dst)
-            provenance[key] = owner
+            _copy_with_provenance(src, dst_dir / rel, key, prefix, owner, overrides, provenance)
+
+
+def merge_plugin_dir(
+    src_dir: Path,
+    dst_dir: Path,
+    name: str,
+    owner: str,
+    overrides: frozenset[str],
+    plugins: dict[str, str],
+    provenance: dict[str, str],
+) -> None:
+    rel_plugin = f"tools/opencode/{name}"
+    if name in plugins and f"plugins/{name}" not in overrides and rel_plugin not in overrides:
+        raise HubError(f"plugin conflict on {name} from {owner}")
+    prefix = rel_plugin + "/"
+    for key in [k for k in provenance if k.startswith(prefix)]:
+        del provenance[key]
+    copy_entry(src_dir, dst_dir / rel_plugin)
+    for cur, dirs, files in os.walk(src_dir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in IGNORE_DIRS)
+        cur_p = Path(cur)
+        for fname in sorted(files):
+            rel = (cur_p / fname).relative_to(src_dir).as_posix()
+            provenance[f"{rel_plugin}/{rel}"] = owner
+    plugins[name] = rel_plugin
+
+
+def relative_subpath(child: str, parent: str) -> str | None:
+    child_parts = Path(child).parts
+    parent_parts = Path(parent).parts
+    if len(child_parts) < len(parent_parts) or child_parts[:len(parent_parts)] != parent_parts:
+        return None
+    rest = child_parts[len(parent_parts):]
+    return Path(*rest).as_posix() if rest else "."
 
 
 def compose_release(
@@ -608,18 +649,22 @@ def compose_release(
         if ov.docs_dir:
             merge_file_tree(ov.root / ov.docs_dir, out / "docs", "docs", owner, ov.overrides, provenance)
         if ov.tools_dir:
-            merge_file_tree(ov.root / ov.tools_dir, out / "tools", "tools", owner, ov.overrides, provenance)
+            skip_rel = relative_subpath(ov.plugins_dir, ov.tools_dir) if ov.plugins_dir else None
+            merge_file_tree(
+                ov.root / ov.tools_dir,
+                out / "tools",
+                "tools",
+                owner,
+                ov.overrides,
+                provenance,
+                skip_rel=skip_rel,
+            )
         if ov.plugins_dir:
             pdir = ov.root / ov.plugins_dir
             if pdir.is_dir():
                 for item in sorted(pdir.iterdir()):
                     if item.is_dir() and item.name not in IGNORE_DIRS:
-                        rel_plugin = f"tools/opencode/{item.name}"
-                        if item.name in plugins and rel_plugin not in ov.overrides and f"plugins/{item.name}" not in ov.overrides:
-                            if not (ov.tools_dir and (ov.root / ov.tools_dir / "opencode" / item.name).exists()):
-                                raise HubError(f"plugin conflict on {item.name} from {owner}")
-                        copy_entry(item, out / rel_plugin)
-                        plugins[item.name] = rel_plugin
+                        merge_plugin_dir(item, out, item.name, owner, ov.overrides, plugins, provenance)
         for extra in ov.extra_dirs:
             merge_file_tree(ov.root / extra, out / extra, extra, owner, ov.overrides, provenance)
 
@@ -706,11 +751,14 @@ def plan_dir_entries(
     names: list[str] | None = None,
 ) -> list[PlannedAction]:
     actions: list[PlannedAction] = []
-    if not source_dir.is_dir():
-        return actions
-    wanted = sorted(names) if names is not None else sorted(
-        p.name for p in source_dir.iterdir() if p.name not in IGNORE_DIRS
-    )
+    if names is not None:
+        wanted = sorted(names)
+    elif source_dir.is_dir():
+        wanted = sorted(
+            p.name for p in source_dir.iterdir() if p.name not in IGNORE_DIRS
+        )
+    else:
+        wanted = []
     wanted_set = set(wanted)
     for name in wanted:
         src = current_link / name
@@ -789,7 +837,7 @@ def build_sync_plan(
                 )
             else:
                 actions.extend(plan_dir_entries(expand_path(hcfg["agents_target"]), release_dir / "agents", current / "agents", releases_root, adopt, agent_names))
-        if hcfg.get("plugins_target") and plugin_names:
+        if hcfg.get("plugins_target"):
             actions.extend(
                 plan_dir_entries(
                     expand_path(hcfg["plugins_target"]),
@@ -814,13 +862,15 @@ def swap_symlink_atomic(link_path: Path, target: Path) -> None:
 
 def backup_path(src: Path, backup_root: Path) -> Path:
     safe_rel = str(src).lstrip("/").replace("/", "__")
-    dst = backup_root / safe_rel
     backup_root.mkdir(parents=True, exist_ok=True)
+    dst = backup_root / safe_rel
+    suffix = 1
+    while dst.exists() or dst.is_symlink():
+        dst = backup_root / f"{safe_rel}.{suffix}"
+        suffix += 1
     if src.is_symlink():
         os.symlink(os.readlink(src), dst)
         src.unlink()
-    elif src.is_dir():
-        shutil.move(str(src), str(dst))
     else:
         shutil.move(str(src), str(dst))
     return dst
@@ -835,7 +885,10 @@ def prune_old_releases(releases_root: Path, keep_name: str) -> None:
     ]
     dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
     for old in dirs[KEEP_RELEASES - 1:]:
-        shutil.rmtree(old, ignore_errors=True)
+        try:
+            shutil.rmtree(old)
+        except OSError as exc:
+            print(f"WARNING: failed to prune old release {old}: {exc}", file=sys.stderr)
 
 
 HOOK_EXEC_RE = re.compile(r"""^\s*exec\s+["']?([^\s"']+/tools/bin/[^\s"']+)["']?""")
@@ -982,13 +1035,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
             shutil.copytree(stage, tmp_rel, symlinks=True)
             os.replace(tmp_rel, release_dir)
 
-        # Swap current pointer atomically before/with linking?
-        # Keep old release readable until switch completes: swap pointer only after backups succeed.
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         backup_root = profile.state_root / "backups" / ts
-
-        # First commit the release pointer if we have no fatal errors.
-        swap_symlink_atomic(current, release_dir)
+        suffix = 1
+        while backup_root.exists() or backup_root.is_symlink():
+            backup_root = profile.state_root / "backups" / f"{ts}-{suffix}"
+            suffix += 1
 
         applied = 0
         for a in actions:
@@ -1011,12 +1063,40 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 a.target.write_text(a.content, encoding="utf-8")
                 applied += 1
 
+        # Swap current last so failures leave the previous release active.
+        swap_symlink_atomic(current, release_dir)
         prune_old_releases(releases_root, release_dir.name)
         status = "partial" if collisions else "ok"
         print(f"sync status={status} digest={digest} applied={applied} collisions={len(collisions)}")
         for c in collisions:
             print(f"  collision: {c.target} ({c.detail})", file=sys.stderr)
         return 2 if collisions else 0
+
+
+def toml_string(value: str) -> str:
+    parts = ['"']
+    for ch in value:
+        code = ord(ch)
+        if ch == '"':
+            parts.append('\\"')
+        elif ch == "\\":
+            parts.append("\\\\")
+        elif ch == "\b":
+            parts.append("\\b")
+        elif ch == "\t":
+            parts.append("\\t")
+        elif ch == "\n":
+            parts.append("\\n")
+        elif ch == "\f":
+            parts.append("\\f")
+        elif ch == "\r":
+            parts.append("\\r")
+        elif code < 0x20 or code == 0x7F:
+            parts.append(f"\\u{code:04X}")
+        else:
+            parts.append(ch)
+    parts.append('"')
+    return "".join(parts)
 
 
 def cmd_init_overlay(args: argparse.Namespace) -> int:
@@ -1027,7 +1107,7 @@ def cmd_init_overlay(args: argparse.Namespace) -> int:
         (out / sub).mkdir(parents=True, exist_ok=True)
     (out / "overlay.toml").write_text(
         f'schema = "{OVERLAY_SCHEMA}"\n'
-        f'id = "{args.id}"\n'
+        f'id = {toml_string(args.id)}\n'
         f'policy = "policy/AGENTS.md"\n'
         f'rules_dir = "rules"\n'
         f'agents_dir = "agents"\n'

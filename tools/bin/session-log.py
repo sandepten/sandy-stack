@@ -22,90 +22,19 @@ import sqlite3
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from session_db import (  # noqa: E402
+    connect,
+    default_db,
+    default_t3_db,
+    latest_session,
+    list_sessions,
+    list_t3_threads,
+    resolve_session,
+    resolve_t3_thread,
+)
 
-def default_db() -> Path:
-    override = os.environ.get("OPENCODE_DB")
-    if override:
-        return Path(override).expanduser()
-    return Path("~/.local/share/opencode/opencode.db").expanduser()
-
-
-def default_t3_db() -> Path:
-    override = os.environ.get("T3_STATE_DB")
-    if override:
-        return Path(override).expanduser()
-    return Path("~/.t3/userdata/statev2.sqlite").expanduser()
-
-
-def connect(db: Path) -> sqlite3.Connection:
-    if not db.is_file():
-        raise SystemExit(f"session-log: database not found: {db}")
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5.0)
-
-
-def resolve_session(db: sqlite3.Connection, value: str) -> str:
-    row = db.execute("select id from session_v2 where id = ?", (value,)).fetchone()
-    if row:
-        return row[0]
-    rows = db.execute("select id from session_v2 where id like ?", (f"{value}%",)).fetchall()
-    if len(rows) == 1:
-        return rows[0][0]
-    if not rows:
-        raise SystemExit(f"session-log: no session matches {value!r}; try --list")
-    raise SystemExit(
-        "session-log: session id is ambiguous:\n  " + "\n  ".join(row[0] for row in rows[:10])
-    )
-
-
-def latest_session(db: sqlite3.Connection) -> str:
-    row = db.execute("select id from session_v2 order by time_created desc limit 1").fetchone()
-    if not row:
-        raise SystemExit("session-log: no sessions in the database")
-    return row[0]
-
-
-def list_sessions(db: sqlite3.Connection, limit: int) -> None:
-    rows = db.execute(
-        "select id, title from session_v2 order by time_created desc limit ?", (limit,)
-    ).fetchall()
-    for session_id, title in rows:
-        print(f"{session_id}  {title or ''}")
-
-
-def resolve_t3_thread(db: sqlite3.Connection, value: str) -> str:
-    row = db.execute(
-        "select thread_id from orchestration_v2_projection_threads where thread_id = ?",
-        (value,),
-    ).fetchone()
-    if row:
-        return row[0]
-    rows = db.execute(
-        "select thread_id from orchestration_v2_projection_threads where thread_id like ?",
-        (f"{value}%",),
-    ).fetchall()
-    if len(rows) == 1:
-        return rows[0][0]
-    if not rows:
-        raise SystemExit(f"session-log: no T3 thread matches {value!r}; try --t3-list")
-    raise SystemExit(
-        "session-log: T3 thread id is ambiguous:\n  "
-        + "\n  ".join(row[0] for row in rows[:10])
-    )
-
-
-def list_t3_threads(db: sqlite3.Connection, limit: int) -> None:
-    rows = db.execute(
-        """
-        select thread_id, title, updated_at
-        from orchestration_v2_projection_threads
-        where deleted_at is null
-        order by updated_at desc
-        limit ?
-        """,
-        (limit,),
-    ).fetchall()
-    for thread_id, title, updated_at in rows:
-        print(f"{thread_id}  {updated_at or ''}  {title or ''}")
+PROGRAM = "session-log"
 
 
 def t3_item_summary(item_type: str, payload: dict, width: int) -> tuple[str, str]:
@@ -156,7 +85,7 @@ def print_t3_thread(db: sqlite3.Connection, thread_id: str, args) -> None:
             continue
         tool, summary = t3_item_summary(item_type, payload, args.width)
         output = payload.get("output") or payload.get("text") or ""
-        print(f"{ordinal:12} {status:10} {tool:12} {len(str(output)):6}  {summary}")
+        print(f"{ordinal:12} {(status or '?'):10} {tool:12} {len(str(output)):6}  {summary}")
 
 
 def summarize_input(tool: str, value: dict) -> str:
@@ -237,22 +166,24 @@ def main(argv=None) -> int:
     args = parse_args(argv)
 
     if args.t3_list:
-        db = connect(Path(args.t3_db).expanduser())
+        db = connect(Path(args.t3_db).expanduser(), PROGRAM)
         list_t3_threads(db, 20)
         return 0
     if args.t3_thread:
-        db = connect(Path(args.t3_db).expanduser())
-        print_t3_thread(db, resolve_t3_thread(db, args.t3_thread), args)
+        db = connect(Path(args.t3_db).expanduser(), PROGRAM)
+        print_t3_thread(
+            db, resolve_t3_thread(db, args.t3_thread, PROGRAM, "--t3-list"), args
+        )
         return 0
 
-    db = connect(Path(args.db).expanduser())
+    db = connect(Path(args.db).expanduser(), PROGRAM)
     if args.list:
         list_sessions(db, 20)
         return 0
     if not args.session:
-        args.session = latest_session(db)
+        args.session = latest_session(db, PROGRAM)
 
-    print_session(db, resolve_session(db, args.session), args)
+    print_session(db, resolve_session(db, args.session, PROGRAM, "--list"), args)
     return 0
 
 

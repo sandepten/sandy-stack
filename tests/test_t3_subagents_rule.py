@@ -69,6 +69,11 @@ class T3SubagentsRuleTests(unittest.TestCase):
         self.assertIn('from "./models.ts"', GUARD)
         self.assertIn("targetJson(", GUARD)
 
+    def test_guard_blocks_all_native_subagent_tool_names(self) -> None:
+        blocked = GUARD.split("const BLOCKED =", 1)[1].split(";", 1)[0]
+        for name in ("subagent", "agent", "spawn_agent"):
+            self.assertIn(f'"{name}"', blocked)
+
     def test_native_subagent_is_not_tried_first_in_a_t3_session(self) -> None:
         self.assertIn("`delegate_task` is the only delegation tool", RULE)
         self.assertIn("do not try a native `subagent` first", RULE)

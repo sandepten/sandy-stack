@@ -18,20 +18,26 @@ import argparse
 import json
 import os
 import re
-import sqlite3
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+from session_db import (  # noqa: E402
+    connect,
+    default_db,
+    default_t3_db,
+    latest_session,
+    list_sessions,
+    list_t3_threads,
+    resolve_session,
+    resolve_t3_thread,
+)
 
 PYTHON = re.compile(r"(?:.*/)?python3(?:\.\d+)?")
 SHELL = re.compile(r"(?:.*/)?(?:bash|sh|zsh|dash|ksh)")
 SHELL_C_OPTION = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
-
-
-def default_db() -> Path:
-    override = os.environ.get("OPENCODE_DB")
-    if override:
-        return Path(override).expanduser()
-    return Path("~/.local/share/opencode/opencode.db").expanduser()
+PROGRAM = "check-inline-python"
+EXIT_USAGE = 2
 
 
 def split_segments(line: str) -> list[list[str]]:
@@ -104,6 +110,42 @@ def split_segments(line: str) -> list[list[str]]:
     return segments
 
 
+def python_invokes_inline(tokens: list[str]) -> bool:
+    """True when a Python invocation reads code inline from -c or stdin."""
+    args = tokens[1:]
+    skip_next = False
+    for index, token in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        if token.startswith("<") or token.startswith(">"):
+            continue
+        if token == "-":
+            return True
+        if token == "--":
+            rest = args[index + 1:]
+            return all(t.startswith("<") or t.startswith(">") for t in rest)
+        if token.startswith("--"):
+            if token in ("--version", "--help"):
+                return False
+            continue
+        if token.startswith("-") and len(token) > 1:
+            short = token[1:]
+            for position, flag in enumerate(short):
+                if flag == "c":
+                    return True
+                if flag == "m":
+                    return False
+                if flag in ("V", "h"):
+                    return False
+                if flag in ("W", "X"):
+                    skip_next = position == len(short) - 1
+                    break
+            continue
+        return False
+    return True
+
+
 def segment_invokes_inline(tokens: list[str], depth: int) -> bool:
     """True when one segment invokes Python inline, including shell payloads."""
     if not tokens or depth > 8:
@@ -113,10 +155,7 @@ def segment_invokes_inline(tokens: list[str], depth: int) -> bool:
         return False
 
     if PYTHON.fullmatch(command):
-        if len(tokens) < 2:
-            return False
-        first = tokens[1]
-        return first == "-" or first.startswith("-c")
+        return python_invokes_inline(tokens)
 
     if SHELL.fullmatch(command):
         for i in range(1, len(tokens) - 1):
@@ -146,57 +185,9 @@ def find_inline(text: str) -> list[str]:
     """Return the command lines that invoke Python inline."""
     hits = []
     for line in text.splitlines():
-        if "run-py.sh" in line:
-            continue
         if line_invokes_inline(line):
             hits.append(line.strip())
     return hits
-
-
-def default_t3_db() -> Path:
-    override = os.environ.get("T3_STATE_DB")
-    if override:
-        return Path(override).expanduser()
-    return Path("~/.t3/userdata/statev2.sqlite").expanduser()
-
-
-def connect(db: Path) -> sqlite3.Connection:
-    if not db.is_file():
-        raise SystemExit(f"check-inline-python: database not found: {db}")
-    return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-
-
-def resolve_t3_thread(db: sqlite3.Connection, value: str) -> str:
-    row = db.execute(
-        "select thread_id from orchestration_v2_projection_threads where thread_id = ?",
-        (value,),
-    ).fetchone()
-    if row:
-        return row[0]
-    rows = db.execute(
-        "select thread_id from orchestration_v2_projection_threads where thread_id like ?",
-        (f"{value}%",),
-    ).fetchall()
-    if len(rows) == 1:
-        return rows[0][0]
-    if not rows:
-        raise SystemExit(f"check-inline-python: no T3 thread matches {value!r}")
-    raise SystemExit("check-inline-python: T3 thread id is ambiguous")
-
-
-def list_t3_threads(db: sqlite3.Connection, limit: int = 20) -> None:
-    rows = db.execute(
-        """
-        select thread_id, title, updated_at
-        from orchestration_v2_projection_threads
-        where deleted_at is null
-        order by updated_at desc
-        limit ?
-        """,
-        (limit,),
-    ).fetchall()
-    for thread_id, title, updated_at in rows:
-        print(f"{thread_id}  {updated_at or ''}  {title or ''}")
 
 
 def report_hits(label: str, hits: list[str], width: int) -> int:
@@ -208,29 +199,6 @@ def report_hits(label: str, hits: list[str], width: int) -> int:
         print("Use tools/bin/run-py.sh with a script file or stdin instead.")
         return 1
     return 0
-
-
-def resolve_session(db: sqlite3.Connection, value: str) -> str:
-    row = db.execute("select id from session_v2 where id = ?", (value,)).fetchone()
-    if row:
-        return row[0]
-    rows = db.execute(
-        "select id from session_v2 where id like ?", (f"{value}%",)
-    ).fetchall()
-    if len(rows) == 1:
-        return rows[0][0]
-    if not rows:
-        raise SystemExit(f"check-inline-python: no session matches {value!r}")
-    raise SystemExit("check-inline-python: session id is ambiguous")
-
-
-def latest_session(db: sqlite3.Connection) -> str:
-    row = db.execute(
-        "select id from session_v2 order by time_created desc limit 1"
-    ).fetchone()
-    if not row:
-        raise SystemExit("check-inline-python: no sessions in the database")
-    return row[0]
 
 
 def main(argv=None) -> int:
@@ -246,12 +214,14 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     if args.t3_list:
-        db = connect(Path(args.t3_db).expanduser())
-        list_t3_threads(db)
+        db = connect(Path(args.t3_db).expanduser(), PROGRAM, EXIT_USAGE)
+        list_t3_threads(db, 20)
         return 0
     if args.t3_thread:
-        db = connect(Path(args.t3_db).expanduser())
-        thread_id = resolve_t3_thread(db, args.t3_thread)
+        db = connect(Path(args.t3_db).expanduser(), PROGRAM, EXIT_USAGE)
+        thread_id = resolve_t3_thread(
+            db, args.t3_thread, PROGRAM, "--t3-list", EXIT_USAGE
+        )
         rows = db.execute(
             """
             select payload_json
@@ -271,16 +241,13 @@ def main(argv=None) -> int:
             hits.extend(find_inline(str(payload.get("input") or "")))
         return report_hits(f"thread {thread_id}", hits, args.width)
 
-    db = connect(Path(args.db).expanduser())
+    db = connect(Path(args.db).expanduser(), PROGRAM, EXIT_USAGE)
     if args.list:
-        for session_id, title in db.execute(
-            "select id, title from session_v2 order by time_created desc limit 20"
-        ):
-            print(f"{session_id}  {title or ''}")
+        list_sessions(db, 20)
         return 0
     if not args.session:
-        args.session = latest_session(db)
-    session_id = resolve_session(db, args.session)
+        args.session = latest_session(db, PROGRAM, EXIT_USAGE)
+    session_id = resolve_session(db, args.session, PROGRAM, "--list", EXIT_USAGE)
 
     rows = db.execute(
         """
@@ -302,7 +269,8 @@ def main(argv=None) -> int:
             continue
         if part.get("name") != "shell":
             continue
-        command = (part.get("state") or {}).get("input", {}).get("command") or ""
+        state = part.get("state") or {}
+        command = (state.get("input") or {}).get("command") or ""
         hits.extend(find_inline(command))
 
     return report_hits(f"session {session_id}", hits, args.width)

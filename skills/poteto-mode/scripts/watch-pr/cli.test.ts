@@ -1,8 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { type CliRuntime, main, parseArgs } from "./cli.ts";
-import { fakeReader, passingCheck } from "./fakes.test-helper.ts";
+import {
+  defaultPullRequestFacts,
+  fakeReader,
+  passingCheck,
+} from "./fakes.test-helper.ts";
 import { renderJson, renderPretty } from "./render.ts";
-import type { GitHubReader, WatcherVerdict } from "./types.ts";
+import type { GitHubReader, PrSnapshot, WatcherVerdict } from "./types.ts";
 import { parsePrNumber } from "./types.ts";
 
 const silentIo = { stdout: () => {}, stderr: () => {} };
@@ -123,16 +127,9 @@ describe("rendering", () => {
         kind: "merged",
         context,
         facts: {
-          context,
-          mergeable: "MERGEABLE",
-          mergeStateStatus: "CLEAN",
-          reviewDecision: "APPROVED",
-          headRefOid: "head",
-          headRefName: "feature",
-          baseRefName: "main",
+          ...defaultPullRequestFacts,
           state: "MERGED",
           mergedAt: "now",
-          isDraft: false,
         },
       },
     ],
@@ -150,6 +147,41 @@ describe("rendering", () => {
     expect(rendered).toContain(
       "| [#1](https://github.com/owner/repo/pull/1) | \u2014 | \u2014 | ✅ merged |"
     );
+  });
+
+  it("shows a merge conflict ahead of draft and review gates", () => {
+    const row = {
+      kind: "open",
+      context,
+      facts: {
+        ...defaultPullRequestFacts,
+        mergeable: "CONFLICTING",
+        mergeStateStatus: "DIRTY",
+        reviewDecision: "CHANGES_REQUESTED",
+        isDraft: true,
+      },
+      threads: [],
+      ci: {
+        kind: "ci-clean",
+        source: "gh-pr-checks",
+        all: [passingCheck()],
+        failed: [],
+        pending: [],
+        hadPreviousPassingCi: false,
+        github: {
+          kind: "allowed",
+          basis: "merge-state",
+          mergeStateStatus: "CLEAN",
+          headRollupState: "SUCCESS",
+        },
+      },
+      reviewAutomationRunning: false,
+    } satisfies PrSnapshot;
+    const verdict = {
+      ...status,
+      rows: [row],
+    } satisfies WatcherVerdict;
+    expect(renderPretty(verdict)).toContain("| ⚠️ conflict |");
   });
 });
 

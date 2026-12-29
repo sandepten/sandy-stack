@@ -33,13 +33,15 @@ function reviewCell(row: T.PrSnapshot): string {
 function mergeCell(row: T.PrSnapshot): string {
   if (row.kind === "merged") return "✅ merged";
   if (row.kind === "closed") return "❌ closed";
-  if (row.facts.isDraft) return "⏸ draft";
-  if (row.facts.reviewDecision === "CHANGES_REQUESTED")
-    return "⚠️ changes requested";
-  return row.facts.mergeable === "CONFLICTING" ||
+  if (
+    row.facts.mergeable === "CONFLICTING" ||
     row.facts.mergeStateStatus === "DIRTY" ||
     row.facts.mergeStateStatus === "CONFLICTING"
-    ? "⚠️ conflict"
+  )
+    return "⚠️ conflict";
+  if (row.facts.isDraft) return "⏸ draft";
+  return row.facts.reviewDecision === "CHANGES_REQUESTED"
+    ? "⚠️ changes requested"
     : "✅";
 }
 export function renderStatusTable(rows: T.NonEmpty<T.PrSnapshot>): string {
@@ -64,11 +66,10 @@ function threadLine(thread: T.ReviewThread): string {
     (comment?.body ?? "").split(/\r?\n/, 1)[0]?.slice(0, 180) ?? "",
   ].join(" ");
 }
-type StatusQueryBlocker = {
-  readonly kind: "status-query";
-  readonly failures: number;
-  readonly failure: { readonly detail: string };
-};
+type StatusQueryBlocker = Extract<
+  T.BlockerVerdict,
+  { readonly blocker: { readonly kind: "status-query" } }
+>["blocker"];
 function renderBlocker(blocker: T.MergeBlocker | StatusQueryBlocker): string {
   switch (blocker.kind) {
     case "merge-conflicts":
@@ -107,10 +108,10 @@ function renderBlocker(blocker: T.MergeBlocker | StatusQueryBlocker): string {
     case "merge-gate": {
       const action =
         blocker.reason === "closed-without-merge"
-          ? "restore or remove the closed PR from the queued stack"
+          ? "reopen the closed PR or remove it from the watch"
           : blocker.reason === "draft-pr"
-            ? "mark the PR ready for review before waiting for the merge queue"
-            : "resolve the changes-requested review before waiting for the merge queue";
+            ? "mark the PR ready for review"
+            : "resolve the changes-requested review";
       return [
         `BLOCKER: ${blocker.reason}`,
         `pr=${blocker.pr.number}`,

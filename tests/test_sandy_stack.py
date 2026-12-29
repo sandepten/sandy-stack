@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 HUB_ROOT = Path(__file__).resolve().parent.parent
 CLI_PATH = HUB_ROOT / "bin" / "sandy-stack"
@@ -121,6 +126,19 @@ class SandyStackTest(unittest.TestCase):
             findings = hub_cli.verify_base(hub)
             self.assertTrue(any("secretcorp" in f for f in findings), findings)
 
+    def test_verify_catches_bearer_and_basic_auth_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = make_base(Path(td) / "base")
+            hub = hub_cli.load_hub_manifest(base)
+            (base / "docs" / "auth.md").write_text(
+                "Authorization: " + "Bearer " + "abcdefghijklmnop" + "\n"
+                "Authorization: " + "Basic " + "dXNlcm5hbWU6cGFzc3dvcmQ=" + "\n",
+                encoding="utf-8",
+            )
+            findings = hub_cli.verify_base(hub)
+            matches = [f for f in findings if f.startswith("secret match: docs/auth.md:")]
+            self.assertEqual(len(matches), 2, findings)
+
     def test_find_stale_hook_execs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td) / "ws"
@@ -176,6 +194,8 @@ class SandyStackTest(unittest.TestCase):
             self.assertTrue((t / "out1" / "tools" / "bin" / "base-tool.sh").is_file())
             self.assertTrue((t / "out1" / "tools" / "bin" / "work-tool.sh").is_file())
             self.assertTrue((t / "out1" / "repos" / "service.md").is_file())
+            self.assertEqual(m1["provenance"]["tools/opencode/base-guard/index.ts"], "base:test-base")
+            self.assertEqual(m1["provenance"]["tools/opencode/work-guard/index.ts"], "overlay:work")
 
             ov_bad = make_overlay(t / "ov-bad", ov_id="bad", duplicate_rule=True)
             with self.assertRaises(hub_cli.HubError):
@@ -184,6 +204,173 @@ class SandyStackTest(unittest.TestCase):
             ov_ok = make_overlay(t / "ov-ok", ov_id="ok", overrides=["rules/keep-small.mdc"], duplicate_rule=True)
             m3 = hub_cli.compose_release(hub, (hub_cli.load_overlay(ov_ok),), t / "out-ok")
             self.assertEqual(m3["provenance"]["rules/keep-small.mdc"], "overlay:ok")
+
+    def test_overlapping_plugins_dir_conflict_and_override_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            base = make_base(t / "base")
+            ov = make_overlay(t / "ov")
+            dup_dir = ov / "tools" / "opencode" / "base-guard"
+            dup_dir.mkdir()
+            (dup_dir / "extra.ts").write_text("export default { id: 'extra' };\n", encoding="utf-8")
+            hub = hub_cli.load_hub_manifest(base)
+            with self.assertRaises(hub_cli.HubError):
+                hub_cli.compose_release(hub, (hub_cli.load_overlay(ov),), t / "out-fail")
+
+            (ov / "overlay.toml").write_text(
+                (ov / "overlay.toml").read_text(encoding="utf-8").replace(
+                    "overrides = []",
+                    'overrides = ["plugins/base-guard"]',
+                ),
+                encoding="utf-8",
+            )
+            meta = hub_cli.compose_release(hub, (hub_cli.load_overlay(ov),), t / "out-ok")
+            self.assertEqual(
+                sorted(p.name for p in (t / "out-ok" / "tools" / "opencode" / "base-guard").iterdir()),
+                ["extra.ts"],
+            )
+            self.assertEqual(meta["provenance"]["tools/opencode/base-guard/extra.ts"], "overlay:work")
+            self.assertNotIn("tools/opencode/base-guard/index.ts", meta["provenance"])
+
+    def test_plan_dir_entries_prunes_when_source_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            releases = t / "state" / "releases"
+            current = releases / "current"
+            target = t / "target"
+            target.mkdir()
+            stale = target / "ghost"
+            os.symlink(current / "skills" / "ghost", stale)
+            (target / "local-only").mkdir()
+            actions = hub_cli.plan_dir_entries(target, t / "missing", current / "skills", releases, False, [])
+            self.assertEqual([(a.kind, a.target) for a in actions], [("prune", stale)])
+
+    def test_sync_prunes_last_plugin_when_all_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            base = make_base(t / "base")
+            shutil.rmtree(base / "tools" / "opencode")
+            ov = make_overlay(t / "ov")
+            home = base / "_home"
+            state = t / "state"
+            profile = t / "profile.toml"
+            profile.write_text(
+                f'schema = "sandy-stack.profile.v1"\n'
+                f'id = "test-plugins"\n'
+                f'state_root = "{state}"\n'
+                f'overlays = ["{ov}"]\n'
+                f'enabled_harnesses = ["opencode"]\n',
+                encoding="utf-8",
+            )
+            rc = hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply"])
+            self.assertEqual(rc, 0)
+            plugin_link = home / ".config" / "opencode" / "plugins" / "work-guard"
+            self.assertTrue(plugin_link.is_symlink())
+
+            profile.write_text(
+                f'schema = "sandy-stack.profile.v1"\n'
+                f'id = "test-plugins"\n'
+                f'state_root = "{state}"\n'
+                f'overlays = []\n'
+                f'enabled_harnesses = ["opencode"]\n',
+                encoding="utf-8",
+            )
+            rc = hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply"])
+            self.assertEqual(rc, 0)
+            self.assertFalse(plugin_link.is_symlink())
+            self.assertFalse(plugin_link.exists())
+
+    def test_backup_path_avoids_existing_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            backup_root = t / "backups"
+            backup_root.mkdir()
+
+            link_src = t / "src-link"
+            link_safe = str(link_src).lstrip("/").replace("/", "__")
+            existing_link = backup_root / link_safe
+            existing_link.write_text("older", encoding="utf-8")
+            os.symlink("target-a", link_src)
+            link_dst = hub_cli.backup_path(link_src, backup_root)
+            self.assertFalse(link_src.is_symlink())
+            self.assertTrue(link_dst.is_symlink())
+            self.assertEqual(os.readlink(link_dst), "target-a")
+            self.assertEqual(existing_link.read_text(encoding="utf-8"), "older")
+            self.assertNotEqual(link_dst, existing_link)
+
+            dir_src = t / "src-dir"
+            dir_src.mkdir()
+            (dir_src / "f").write_text("new", encoding="utf-8")
+            dir_safe = str(dir_src).lstrip("/").replace("/", "__")
+            existing_dir = backup_root / dir_safe
+            existing_dir.mkdir()
+            (existing_dir / "old").write_text("old", encoding="utf-8")
+            dir_dst = hub_cli.backup_path(dir_src, backup_root)
+            self.assertFalse(dir_src.exists())
+            self.assertTrue((dir_dst / "f").is_file())
+            self.assertTrue((existing_dir / "old").is_file())
+            self.assertEqual(dir_dst.parent, backup_root)
+
+    def test_repeated_adopt_same_timestamp_uses_separate_backups(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            base = make_base(t / "base")
+            ov = make_overlay(t / "ov")
+            home = base / "_home"
+            home.mkdir()
+            state = t / "state"
+            (home / "AGENTS.md").write_text("old-a", encoding="utf-8")
+            profile = t / "profile.toml"
+            profile.write_text(
+                f'schema = "sandy-stack.profile.v1"\n'
+                f'id = "test-adopt"\n'
+                f'state_root = "{state}"\n'
+                f'overlays = ["{ov}"]\n'
+                f'enabled_harnesses = ["claude"]\n',
+                encoding="utf-8",
+            )
+
+            class FrozenDatetime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return cls(2026, 1, 1, tzinfo=tz)
+
+            with mock.patch.object(hub_cli, "datetime", FrozenDatetime):
+                rc = hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply", "--adopt"])
+                self.assertEqual(rc, 0)
+                claude_md = home / ".claude" / "CLAUDE.md"
+                claude_md.unlink()
+                claude_md.write_text("old-b", encoding="utf-8")
+                rc = hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply", "--adopt"])
+                self.assertEqual(rc, 0)
+            backup_dirs = sorted(p.name for p in (state / "backups").iterdir())
+            self.assertEqual(len(backup_dirs), 2, backup_dirs)
+
+    def test_prune_old_releases_warns_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            releases = Path(td) / "releases"
+            releases.mkdir()
+            (releases / "keep").mkdir()
+            for i in range(6):
+                old = releases / f"old-{i}"
+                old.mkdir()
+                os.utime(old, (100 + i, 100 + i))
+            err = io.StringIO()
+            with mock.patch.object(hub_cli.shutil, "rmtree", side_effect=OSError("permission denied")):
+                with contextlib.redirect_stderr(err):
+                    hub_cli.prune_old_releases(releases, "keep")
+            self.assertEqual(err.getvalue().count("WARNING: failed to prune old release"), 2, err.getvalue())
+            self.assertIn("permission denied", err.getvalue())
+
+    def test_init_overlay_escapes_id_in_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "ov"
+            weird = 'weird"\\\nid = "pwn'
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = hub_cli.main(["init-overlay", "--out", str(out), "--id", weird])
+            self.assertEqual(rc, 0)
+            data = hub_cli.read_toml(out / "overlay.toml")
+            self.assertEqual(data["id"], weird)
 
     def test_sync_idempotent_and_adopt_backup(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -242,6 +429,38 @@ class SandyStackTest(unittest.TestCase):
             self.assertTrue((skills_dir / "demo-skill").is_symlink())
             self.assertTrue((skills_dir / "local-only" / "SKILL.md").is_file())
             self.assertNotIn("Follow work rules.", (home / "AGENTS.md").read_text(encoding="utf-8"))
+
+    def test_sync_failure_keeps_previous_current_release(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            t = Path(td)
+            base = make_base(t / "base")
+            ov = make_overlay(t / "ov")
+            home = base / "_home"
+            state = t / "state"
+            profile = t / "profile.toml"
+            profile.write_text(
+                f'schema = "sandy-stack.profile.v1"\n'
+                f'id = "test-current"\n'
+                f'state_root = "{state}"\n'
+                f'overlays = ["{ov}"]\n'
+                f'enabled_harnesses = ["opencode"]\n',
+                encoding="utf-8",
+            )
+            rc = hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply"])
+            self.assertEqual(rc, 0)
+            current = state / "releases" / "current"
+            old_target = os.readlink(current)
+
+            (ov / "policy" / "AGENTS.md").write_text("# Work overlay\n\nChanged policy.\n", encoding="utf-8")
+            unmanaged = home / ".agents" / "skills" / "demo-skill"
+            unmanaged.unlink()
+            unmanaged.mkdir()
+            (unmanaged / "SKILL.md").write_text("local", encoding="utf-8")
+
+            with mock.patch.object(hub_cli, "backup_path", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    hub_cli.main(["--repo", str(base), "sync", "--profile", str(profile), "--apply", "--adopt"])
+            self.assertEqual(os.readlink(current), old_target)
 
     def test_opencode_agent_wrapper_generated(self) -> None:
         with tempfile.TemporaryDirectory() as td:

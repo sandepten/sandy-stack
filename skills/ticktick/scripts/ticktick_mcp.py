@@ -41,8 +41,7 @@ def load_token() -> str:
 def parse_sse_json(body: str) -> dict[str, Any]:
     last_payload: dict[str, Any] | None = None
     data_lines: list[str] = []
-    for raw_line in body.splitlines():
-        line = raw_line.rstrip("\r")
+    for line in [*body.splitlines(), ""]:
         if line.startswith("data:"):
             data_lines.append(line[5:].lstrip())
         elif not line and data_lines:
@@ -50,10 +49,6 @@ def parse_sse_json(body: str) -> dict[str, Any]:
             data_lines.clear()
             if chunk and chunk != "[DONE]":
                 last_payload = json.loads(chunk)
-    if data_lines:
-        chunk = "\n".join(data_lines)
-        if chunk and chunk != "[DONE]":
-            last_payload = json.loads(chunk)
     if last_payload is None:
         raise ValueError("No JSON-RPC payload found in SSE response")
     return last_payload

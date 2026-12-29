@@ -38,7 +38,10 @@ if [ ! -x "${binary_path}" ]; then
 	tmp_dir="${install_dir}.tmp.$$"
 	rm -rf "${tmp_dir}"
 	mkdir -p "${tmp_dir}"
-	trap 'rm -rf "${tmp_dir}"' EXIT HUP INT TERM
+	trap 'rm -rf "${tmp_dir}"' EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 
 	echo "go-modern-guidelines: installing ${module_path}@${cli_version} into ${install_dir}" >&2
 

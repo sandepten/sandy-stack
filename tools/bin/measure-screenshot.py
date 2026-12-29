@@ -14,7 +14,7 @@ Everything is decoded with the standard library, so there is nothing to install.
   measure-screenshot.py shot.png --runs 480-530 --min-gap 14 --light
 
   # Column boundaries, from the header labels of a data table.
-  measure-screenshot.py shot.png --columns --band-y 480-530 --light
+  measure-screenshot.py shot.png --runs 480-530 --light
 
   # Dark text runs inside one body row, skipping the left drawer.
   measure-screenshot.py shot.png --runs 535-575 --min-gap 20 --x 300-1900
@@ -192,8 +192,6 @@ def main():
                         help="report the blue band covering this y range")
     parser.add_argument("--runs", metavar="Y0-Y1",
                         help="report glyph runs inside this y range")
-    parser.add_argument("--columns", action="store_true",
-                        help="alias for --runs using the default y band")
     parser.add_argument("--light", action="store_true",
                         help="match light pixels (text on a dark fill) instead of dark")
     parser.add_argument("--threshold", type=int, default=215,
@@ -223,9 +221,8 @@ def main():
             print(f"  band y={low}..{high} height={high - low + 1} "
                   f"x={min(xs)}..{max(xs)} width={max(xs) - min(xs) + 1}")
 
-    target = args.runs or (args.columns and "0-0")
-    if target:
-        y0, y1 = parse_span(target, "--runs")
+    if args.runs:
+        y0, y1 = parse_span(args.runs, "--runs")
         x0, x1 = (0, frame.width - 1) if not args.x else parse_span(args.x, "--x")
         threshold = args.threshold if args.light else args.dark_threshold
         found = runs(frame, y0, y1, args.light, threshold, args.min_gap, x0, x1)
@@ -234,8 +231,8 @@ def main():
         for low, high in found:
             print(f"    {low:>5}..{high:<5} w={high - low + 1}")
 
-    if not args.band and not target:
-        print("  nothing measured: pass --band and/or --runs/--columns")
+    if not args.band and not args.runs:
+        print("  nothing measured: pass --band and/or --runs")
 
 
 if __name__ == "__main__":

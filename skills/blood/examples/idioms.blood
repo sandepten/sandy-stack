@@ -17,11 +17,6 @@ pub fn get_or(v: Vec<u64>, d: u64) -> u64 {
     v.get(0) ?? d
 }
 
-/// `Vec.get(0)` fails the same way; `??` takes the default for the whole failure set.
-pub fn first_or(v: Vec<u64>, d: u64) -> u64 {
-    v.get(0) ?? d
-}
-
 /// Slices live inside the `Arena` block that supplies their storage.
 pub fn sum(n: u64) -> u64 {
     provide { Arena } {
@@ -100,10 +95,9 @@ test "a derived Eq makes == work on a struct" {
     assert !skill_idioms.same(skill_idioms.Pt { x: 1, y: 2 }, skill_idioms.Pt { x: 1, y: 3 })
 }
 
-test "get and first miss with NotFound, so ?? supplies the default" {
+test "get misses with NotFound, so ?? supplies the default" {
     let v = []
     assert skill_idioms.get_or(v, 7) == 7
-    assert skill_idioms.first_or(v, 9) == 9
 }
 
 test "a slice built in an Arena block" {

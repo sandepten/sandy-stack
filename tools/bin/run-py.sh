@@ -19,7 +19,7 @@ if [[ $# -ge 1 && -f "${1:-}" ]]; then
   exec python3 "$@"
 fi
 if [[ $# -eq 0 && -t 0 ]]; then
-  sed -n '2,14p' "$0"
+  sed -n '2,15p' "$0"
   exit 0
 fi
 

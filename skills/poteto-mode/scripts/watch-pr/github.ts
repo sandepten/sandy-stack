@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import type * as T from "./types.ts";
 import { nonEmpty, parsePrNumber } from "./types.ts";
-export const REVIEW_THREADS_QUERY =
+const REVIEW_THREADS_QUERY =
   "\nquery ReviewThreads($owner: String!, $repo: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      reviewThreads(first: 100, after: $after) {\n        pageInfo {\n          hasNextPage\n          endCursor\n        }\n        nodes {\n          id\n          isResolved\n          comments(first: 10) {\n            nodes {\n              body\n              createdAt\n              path\n              line\n              author { login }\n            }\n          }\n        }\n      }\n    }\n  }\n}\n";
-export const PR_COMMIT_STATUS_QUERY =
+const PR_COMMIT_STATUS_QUERY =
   "\nquery PrCommitStatuses($owner: String!, $repo: String!, $pr: Int!) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      commits(last: 50) {\n        nodes {\n          commit {\n            oid\n            statusCheckRollup {\n              state\n            }\n          }\n        }\n      }\n    }\n  }\n}\n";
-export const PR_CHECK_ROLLUP_QUERY =
+const PR_CHECK_ROLLUP_QUERY =
   "\nquery PrCheckRollup($owner: String!, $repo: String!, $pr: Int!, $after: String) {\n  repository(owner: $owner, name: $repo) {\n    pullRequest(number: $pr) {\n      commits(last: 1) {\n        nodes {\n          commit {\n            statusCheckRollup {\n              contexts(first: 100, after: $after) {\n                pageInfo {\n                  hasNextPage\n                  endCursor\n                }\n                nodes {\n                  __typename\n                  ... on CheckRun {\n                    name\n                    status\n                    conclusion\n                    detailsUrl\n                  }\n                  ... on StatusContext {\n                    context\n                    state\n                    targetUrl\n                  }\n                }\n              }\n            }\n          }\n        }\n      }\n    }\n  }\n}\n";
+const OPEN_PULL_REQUESTS_QUERY =
+  "\nquery OpenPullRequests($owner: String!, $repo: String!, $after: String) {\n  repository(owner: $owner, name: $repo) {\n    pullRequests(first: 100, states: OPEN, after: $after) {\n      pageInfo {\n        hasNextPage\n        endCursor\n      }\n      nodes {\n        number\n        headRefName\n        baseRefName\n        isCrossRepository\n      }\n    }\n  }\n}\n";
 
 interface CommandResult {
   readonly code: number;
@@ -161,6 +163,25 @@ const reviewDecision = (value: unknown): T.ReviewDecision =>
     REVIEW_DECISIONS,
     "pull request.reviewDecision"
   );
+function githubPathParts(
+  url: URL,
+  pathname: string,
+  expectedLength: number
+): readonly string[] | null {
+  const parts = pathname.split("/").filter(Boolean);
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== "github.com" ||
+    url.port ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    parts.length !== expectedLength
+  )
+    return null;
+  return parts;
+}
 function parseRemote(value: string): T.Repository | null {
   let normalized = value.trim();
   if (normalized.startsWith("git@github.com:"))
@@ -169,21 +190,12 @@ function parseRemote(value: string): T.Repository | null {
     normalized = `https://github.com/${normalized.slice(21)}`;
   try {
     const url = new URL(normalized);
-    const parts = url.pathname
-      .replace(/\.git$/, "")
-      .split("/")
-      .filter(Boolean);
-    if (
-      url.protocol !== "https:" ||
-      url.hostname !== "github.com" ||
-      url.port ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      parts.length !== 2
-    )
-      return null;
+    const parts = githubPathParts(
+      url,
+      url.pathname.replace(/\.git$/, ""),
+      2
+    );
+    if (parts === null) return null;
     return { owner: parts[0], repo: parts[1] };
   } catch {
     return null;
@@ -192,18 +204,8 @@ function parseRemote(value: string): T.Repository | null {
 function parsePrUrl(value: string): T.PrContext {
   try {
     const url = new URL(value);
-    const parts = url.pathname.split("/").filter(Boolean);
-    if (
-      url.protocol !== "https:" ||
-      url.hostname !== "github.com" ||
-      url.port ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      parts.length !== 4 ||
-      parts[2] !== "pull"
-    )
+    const parts = githubPathParts(url, url.pathname, 4);
+    if (parts === null || parts[2] !== "pull")
       throw new Error("not a canonical GitHub pull URL");
     return {
       owner: parts[0],
@@ -353,6 +355,15 @@ function passKey(comment: T.ReviewComment | null): string | null {
   }
   return null;
 }
+function nextCursor(
+  page: Record<string, unknown>,
+  label: string
+): string | null {
+  if (typeof page.hasNextPage !== "boolean")
+    missing(`${label}.hasNextPage`, page.hasNextPage);
+  const cursor = optionalString(page.endCursor, `${label}.endCursor`);
+  return page.hasNextPage && cursor ? cursor : null;
+}
 export function parseReviewThreadPage(value: unknown): T.ReviewThreadPage {
   const reviewThreads = record(
     at(value, ["data", "repository", "pullRequest", "reviewThreads"]),
@@ -374,14 +385,11 @@ export function parseReviewThreadPage(value: unknown): T.ReviewThreadPage {
       resolved: thread.isResolved,
     });
   }
-  const page = record(reviewThreads.pageInfo, "reviewThreads.pageInfo");
-  if (typeof page.hasNextPage !== "boolean")
-    missing("reviewThreads.pageInfo.hasNextPage", page.hasNextPage);
-  const cursor = optionalString(
-    page.endCursor,
-    "reviewThreads.pageInfo.endCursor"
+  const endCursor = nextCursor(
+    record(reviewThreads.pageInfo, "reviewThreads.pageInfo"),
+    "reviewThreads.pageInfo"
   );
-  return { threads, endCursor: page.hasNextPage && cursor ? cursor : null };
+  return { threads, endCursor };
 }
 export function buildReviewThreads(
   threads: readonly T.RawReviewThread[]
@@ -436,9 +444,9 @@ export function parsePullRequest(
     isDraft: object.isDraft,
   };
 }
-function graphqlArgs(
+function graphqlRepoArgs(
   query: string,
-  context: T.PrContext
+  repository: T.Repository
 ): [string, ...string[]] {
   return [
     "gh",
@@ -447,12 +455,16 @@ function graphqlArgs(
     "-f",
     `query=${query}`,
     "-f",
-    `owner=${context.owner}`,
+    `owner=${repository.owner}`,
     "-f",
-    `repo=${context.repo}`,
-    "-F",
-    `pr=${context.number}`,
+    `repo=${repository.repo}`,
   ];
+}
+function graphqlArgs(
+  query: string,
+  context: T.PrContext
+): [string, ...string[]] {
+  return [...graphqlRepoArgs(query, context), "-F", `pr=${context.number}`];
 }
 
 export class GhGitHubReader implements T.GitHubReader {
@@ -489,36 +501,46 @@ export class GhGitHubReader implements T.GitHubReader {
   async openPullRequests(
     repository: T.Repository
   ): Promise<readonly T.OpenPullRequest[]> {
-    const value = await runJson([
-      "gh",
-      "pr",
-      "list",
-      "--repo",
-      `${repository.owner}/${repository.repo}`,
-      "--state",
-      "open",
-      "--limit",
-      "300",
-      "--json",
-      "number,headRefName,baseRefName,isCrossRepository",
-    ]);
-    return list(value, "open PRs").map((item, index) => {
-      const object = record(item, `open PRs[${index}]`);
-      if (typeof object.isCrossRepository !== "boolean")
-        missing(`open PRs[${index}].isCrossRepository`, object.isCrossRepository);
-      return {
-        isCrossRepository: object.isCrossRepository,
-        number: parsePrNumber(object.number, `open PRs[${index}].number`),
-        headRefName: string(
-          object.headRefName,
-          `open PRs[${index}].headRefName`
-        ),
-        baseRefName: string(
-          object.baseRefName,
-          `open PRs[${index}].baseRefName`
-        ),
-      };
-    });
+    const pullRequests: T.OpenPullRequest[] = [];
+    let after: string | null = null;
+    do {
+      const argv = graphqlRepoArgs(OPEN_PULL_REQUESTS_QUERY, repository);
+      if (after !== null) argv.push("-f", `after=${after}`);
+      const value = await runJson(argv);
+      const connection = record(
+        at(value, ["data", "repository", "pullRequests"]),
+        "pullRequests"
+      );
+      const nodes = list(connection.nodes, "pullRequests.nodes");
+      for (let index = 0; index < nodes.length; index++) {
+        const object = record(nodes[index], `pullRequests.nodes[${index}]`);
+        if (typeof object.isCrossRepository !== "boolean")
+          missing(
+            `pullRequests.nodes[${index}].isCrossRepository`,
+            object.isCrossRepository
+          );
+        pullRequests.push({
+          isCrossRepository: object.isCrossRepository,
+          number: parsePrNumber(
+            object.number,
+            `pullRequests.nodes[${index}].number`
+          ),
+          headRefName: string(
+            object.headRefName,
+            `pullRequests.nodes[${index}].headRefName`
+          ),
+          baseRefName: string(
+            object.baseRefName,
+            `pullRequests.nodes[${index}].baseRefName`
+          ),
+        });
+      }
+      after = nextCursor(
+        record(connection.pageInfo, "pullRequests.pageInfo"),
+        "pullRequests.pageInfo"
+      );
+    } while (after !== null);
+    return pullRequests;
   }
   async checksFastPath(context: T.PrContext): Promise<T.ChecksFastPath> {
     const result = await run([
@@ -538,6 +560,12 @@ export class GhGitHubReader implements T.GitHubReader {
           return { kind: "checks", checks: value.map(parseFastCheck) };
       } catch (error) {
         if (!(error instanceof WatcherQueryError)) throw error;
+        const stderr = result.stderr.trim();
+        return {
+          kind: "unusable",
+          exitCode: result.code,
+          stderr: stderr ? `${error.message}; ${stderr}` : error.message,
+        };
       }
     }
     return { kind: "unusable", exitCode: result.code, stderr: result.stderr };
@@ -567,14 +595,11 @@ export class GhGitHubReader implements T.GitHubReader {
     const checks = list(contexts.nodes, "contexts.nodes")
       .map(mapRollupNode)
       .filter((check): check is T.Check => check !== null);
-    const page = record(contexts.pageInfo, "contexts.pageInfo");
-    if (typeof page.hasNextPage !== "boolean")
-      missing("contexts.pageInfo.hasNextPage", page.hasNextPage);
-    const cursor = optionalString(
-      page.endCursor,
-      "contexts.pageInfo.endCursor"
+    const endCursor = nextCursor(
+      record(contexts.pageInfo, "contexts.pageInfo"),
+      "contexts.pageInfo"
     );
-    return { checks, endCursor: page.hasNextPage && cursor ? cursor : null };
+    return { checks, endCursor };
   }
   async reviewThreadPage(
     context: T.PrContext,
@@ -686,18 +711,16 @@ export function orderStack(
     values.sort((a, b) => a.number - b.number);
   const start = byNumber.get(context.number);
   if (start === undefined) return [context];
+  const seen = new Set<T.PrNumber>([start.number]);
   const down: T.OpenPullRequest[] = [];
   let current = start;
   while (byHead.has(current.baseRefName)) {
     const parent = byHead.get(current.baseRefName);
-    if (parent === undefined) break;
+    if (parent === undefined || seen.has(parent.number)) break;
+    seen.add(parent.number);
     down.push(parent);
     current = parent;
   }
-  const seen = new Set<T.PrNumber>([
-    ...down.map((pr) => pr.number),
-    start.number,
-  ]);
   const up: T.OpenPullRequest[] = [];
   const visit = (parent: T.OpenPullRequest): void => {
     if (parent.isCrossRepository) return;

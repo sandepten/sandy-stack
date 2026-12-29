@@ -232,6 +232,43 @@ describe("queued-stack cadence", () => {
     });
   }
 
+  async function runQueuedUntilSecondSleep(args: {
+    readonly createReader: (timeline: string[]) => GitHubReader;
+    readonly contexts: NonEmpty<PrContext>;
+    readonly stopMessage: string;
+  }): Promise<{
+    readonly timeline: string[];
+    readonly emitted: ProgressVerdict[];
+  }> {
+    const timeline: string[] = [];
+    const emitted: ProgressVerdict[] = [];
+    let now = 0;
+    let sleeps = 0;
+    const running = runQueued({
+      dependencies: {
+        reader: args.createReader(timeline),
+        clock: {
+          now: () => now,
+          observedAt: () => "2026-07-26T00:00:00.000Z",
+          async sleep(seconds) {
+            timeline.push("sleep");
+            now += seconds;
+            sleeps += 1;
+            if (sleeps === 2) throw new Error(args.stopMessage);
+          },
+        },
+        emit(verdict) {
+          emitted.push(verdict);
+          timeline.push(`emit:${verdict.kind}`);
+        },
+      },
+      contexts: args.contexts,
+      options,
+    });
+    await expect(running).rejects.toThrow(args.stopMessage);
+    return { timeline, emitted };
+  }
+
   it("drops a sweep head only after its snapshot succeeds", async () => {
     const queue = [
       context(20),
@@ -257,47 +294,27 @@ describe("queued-stack cadence", () => {
     const middle = context(21);
     const base = fakeReader();
     let failNext = true;
-    const timeline: string[] = [];
-    const reader = {
-      ...base,
-      async pullRequest(pr: PrContext) {
-        if (pr.number === middle.number && failNext) {
-          failNext = false;
-          timeline.push(`fail:${pr.number}`);
-          throw new WatcherQueryError({
-            kind: "command-exit",
-            retryable: true,
-            detail: "rate limited",
-            code: 1,
-          });
-        }
-        timeline.push(`read:${pr.number}`);
-        return base.pullRequest(pr);
-      },
-    } satisfies GitHubReader;
-    let now = 0;
-    let sleeps = 0;
-    const running = runQueued({
-      dependencies: {
-        reader,
-        clock: {
-          now: () => now,
-          observedAt: () => "2026-07-26T00:00:00.000Z",
-          async sleep(seconds) {
-            timeline.push("sleep");
-            now += seconds;
-            sleeps += 1;
-            if (sleeps === 2) throw new Error("stop after resume proof");
-          },
+    const { timeline } = await runQueuedUntilSecondSleep({
+      createReader: (timeline: string[]) => ({
+        ...base,
+        async pullRequest(pr: PrContext) {
+          if (pr.number === middle.number && failNext) {
+            failNext = false;
+            timeline.push(`fail:${pr.number}`);
+            throw new WatcherQueryError({
+              kind: "command-exit",
+              retryable: true,
+              detail: "rate limited",
+              code: 1,
+            });
+          }
+          timeline.push(`read:${pr.number}`);
+          return base.pullRequest(pr);
         },
-        emit(verdict) {
-          timeline.push(`emit:${verdict.kind}`);
-        },
-      },
+      } satisfies GitHubReader),
       contexts: [context(20), middle, context(22)],
-      options,
+      stopMessage: "stop after resume proof",
     });
-    await expect(running).rejects.toThrow("stop after resume proof");
     expect(timeline).toEqual([
       "emit:QUEUE",
       "read:20",
@@ -340,48 +357,26 @@ describe("queued-stack cadence", () => {
     const two = context(41);
     const base = fakeReader();
     const reads = new Map<number, number>();
-    const timeline: string[] = [];
-    const reader = {
-      ...base,
-      async pullRequest(pr: PrContext) {
-        timeline.push(`read:${pr.number}`);
-        const facts = await base.pullRequest(pr);
-        const count = (reads.get(pr.number) ?? 0) + 1;
-        reads.set(pr.number, count);
-        return pr.number === one.number && count > 1
-          ? {
-              ...facts,
-              state: "MERGED" as const,
-              mergedAt: "2026-07-26T00:00:00Z",
-            }
-          : facts;
-      },
-    } satisfies GitHubReader;
-    let now = 0;
-    let sleeps = 0;
-    const emitted: ProgressVerdict[] = [];
-    const running = runQueued({
-      dependencies: {
-        reader,
-        clock: {
-          now: () => now,
-          observedAt: () => "2026-07-26T00:00:00.000Z",
-          async sleep(seconds) {
-            timeline.push("sleep");
-            now += seconds;
-            sleeps += 1;
-            if (sleeps === 2) throw new Error("stop after advance proof");
-          },
+    const { timeline, emitted } = await runQueuedUntilSecondSleep({
+      createReader: (timeline: string[]) => ({
+        ...base,
+        async pullRequest(pr: PrContext) {
+          timeline.push(`read:${pr.number}`);
+          const facts = await base.pullRequest(pr);
+          const count = (reads.get(pr.number) ?? 0) + 1;
+          reads.set(pr.number, count);
+          return pr.number === one.number && count > 1
+            ? {
+                ...facts,
+                state: "MERGED" as const,
+                mergedAt: "2026-07-26T00:00:00Z",
+              }
+            : facts;
         },
-        emit(verdict) {
-          emitted.push(verdict);
-          timeline.push(`emit:${verdict.kind}`);
-        },
-      },
+      } satisfies GitHubReader),
       contexts: [one, two],
-      options,
+      stopMessage: "stop after advance proof",
     });
-    await expect(running).rejects.toThrow("stop after advance proof");
     expect(emitted.some((event) => event.kind === "ADVANCE")).toBe(true);
     const firstSleep = timeline.indexOf("sleep");
     expect(timeline.slice(firstSleep, firstSleep + 5)).toEqual([

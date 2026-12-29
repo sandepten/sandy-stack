@@ -71,26 +71,10 @@ function toDelegateTarget(entry: DelegateModelTarget) {
 
 // The `delegate_task` target for a role, in the object options shape the
 // T3 tools take: `options: { variant: "..." }`, never the array shape.
-export function delegateTarget(role: DelegateRole) {
-  return toDelegateTarget(DELEGATE_MODELS[role]);
-}
-
-export function delegateFallbackTarget(role: DelegateRole) {
-  return toDelegateTarget(DELEGATE_FALLBACK_MODELS[role]);
-}
-
-export function highIntelligenceTarget() {
-  return toDelegateTarget(HIGH_INTELLIGENCE_TARGET);
-}
-
 export function targetJson(role: DelegateRole): string {
-  return JSON.stringify(delegateTarget(role));
-}
-
-export function fallbackTargetJson(role: DelegateRole): string {
-  return JSON.stringify(delegateFallbackTarget(role));
+  return JSON.stringify(toDelegateTarget(DELEGATE_MODELS[role]));
 }
 
 export function highIntelligenceTargetJson(): string {
-  return JSON.stringify(highIntelligenceTarget());
+  return JSON.stringify(toDelegateTarget(HIGH_INTELLIGENCE_TARGET));
 }

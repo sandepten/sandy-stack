@@ -26,6 +26,7 @@ _STAGE_INDEX=0
 ENV_FILE="${ENV_FILE:-.env}"
 WRITTEN_ENV=()    # KEYs written to ENV_FILE this run
 WRITTEN_SECRET=() # secret NAMEs set this run
+WRITTEN_VAR=()    # variable NAMEs set this run
 SKIPPED=()        # things we couldn't do (e.g. gh missing)
 
 # _clear wipes the terminal so only the current step is on screen. No-op when
@@ -141,41 +142,72 @@ write_env() {
   local key="$1" value="$2" tmp sq="'\\''"
   [[ -e "$ENV_FILE" ]] || (umask 077 && : > "$ENV_FILE")
   tmp=$(mktemp)
+  trap "rm -f -- '${tmp}'" EXIT
   grep -vE "^${key}=" "$ENV_FILE" > "$tmp" || true
   printf "%s='%s'\n" "$key" "${value//\'/$sq}" >> "$tmp"
   cat "$tmp" > "$ENV_FILE"
-  rm -f "$tmp"
+  rm -f -- "$tmp"
+  trap - EXIT
   printf -v "$key" '%s' "$value"
   WRITTEN_ENV+=("$key")
   printf '  %s✓ wrote%s %s → %s\n' "$GREEN" "$RESET" "$key" "$ENV_FILE"
 }
 
+# _gh_ready succeeds when gh is installed and authenticated.
+_gh_ready() {
+  command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1
+}
+
+# _gh_skip KIND NAME [DETAIL] records and warns about a value gh could not set.
+_gh_skip() {
+  local kind="$1" name="$2" detail="${3:-}" hint
+  if [ "$kind" = secret ]; then hint="gh secret set $name"; else hint="gh variable set $name"; fi
+  SKIPPED+=("GitHub $kind $name (set it manually: $hint)")
+  if [ -n "$detail" ]; then
+    warn "skipped GitHub $kind $name: $detail"
+  else
+    warn "skipped GitHub $kind $name: gh not ready; set it later"
+  fi
+}
+
+# _gh_set KIND NAME VALUE writes a GitHub Actions secret or variable via gh,
+# recording success or surfacing the command's error when the write fails.
+_gh_set() {
+  local kind="$1" name="$2" value="$3" err detail
+  if ! _gh_ready; then
+    _gh_skip "$kind" "$name"
+    return
+  fi
+  if [ "$kind" = secret ]; then
+    err=$(printf '%s' "$value" | gh secret set "$name" 2>&1 >/dev/null) || {
+      detail=$(printf '%s\n' "${err:-gh secret set failed}" | head -n 1)
+      _gh_skip "$kind" "$name" "$detail"
+      return
+    }
+    WRITTEN_SECRET+=("$name")
+  else
+    err=$(gh variable set "$name" --body "$value" 2>&1 >/dev/null) || {
+      detail=$(printf '%s\n' "${err:-gh variable set failed}" | head -n 1)
+      _gh_skip "$kind" "$name" "$detail"
+      return
+    }
+    WRITTEN_VAR+=("$name")
+  fi
+  printf '  %s✓ set%s GitHub %s %s\n' "$GREEN" "$RESET" "$kind" "$name"
+}
+
 # set_secret NAME VALUE sets a GitHub Actions repo secret via gh. Falls back
-# to a warning (and records it) if gh is unavailable or unauthenticated.
+# to a warning (and records it) if gh is unavailable, unauthenticated, or the
+# write fails.
 set_secret() {
   local name="$1" value="$2"
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    if printf '%s' "$value" | gh secret set "$name" >/dev/null 2>&1; then
-      WRITTEN_SECRET+=("$name")
-      printf '  %s✓ set%s GitHub secret %s\n' "$GREEN" "$RESET" "$name"
-      return
-    fi
-  fi
-  SKIPPED+=("GitHub secret $name (set it manually: gh secret set $name)")
-  warn "skipped GitHub secret $name: gh not ready; set it later"
+  _gh_set secret "$name" "$value"
 }
 
 # set_var NAME VALUE sets a GitHub Actions repo variable (non-secret).
 set_var() {
   local name="$1" value="$2"
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    if gh variable set "$name" --body "$value" >/dev/null 2>&1; then
-      printf '  %s✓ set%s GitHub variable %s\n' "$GREEN" "$RESET" "$name"
-      return
-    fi
-  fi
-  SKIPPED+=("GitHub variable $name")
-  warn "skipped GitHub variable $name, gh not ready; set it later"
+  _gh_set variable "$name" "$value"
 }
 
 # finish clears, then shows a closing summary of everything configured.
@@ -184,6 +216,7 @@ finish() {
   printf '\n%s%s  ✓ Setup complete%s\n' "$BOLD" "$GREEN" "$RESET"
   (( ${#WRITTEN_ENV[@]} ))    && note "wrote ${#WRITTEN_ENV[@]} value(s) to $ENV_FILE: ${WRITTEN_ENV[*]}"
   (( ${#WRITTEN_SECRET[@]} )) && note "set ${#WRITTEN_SECRET[@]} GitHub secret(s): ${WRITTEN_SECRET[*]}"
+  (( ${#WRITTEN_VAR[@]} ))    && note "set ${#WRITTEN_VAR[@]} GitHub variable(s): ${WRITTEN_VAR[*]}"
   if (( ${#SKIPPED[@]} )); then
     printf '\n'; warn "still to do by hand:"
     for s in "${SKIPPED[@]}"; do note "  - $s"; done
