@@ -11,6 +11,8 @@ T3 Code's own orchestration instructions cover tool discovery, `orchestrator_cap
 
 In a T3 session, `delegate_task` is the only delegation tool; do not try a native `subagent` first. Native subagents inherit this thread's model and spend the orchestrator budget.
 
+When an OpenCode-hosted session drives T3, these tools live behind `execute`: call `tools["<t3-code-namespace>"].delegate_task(...)`, and likewise `t3_thread_wait`, `task_status`, and `link_pull_request`. In current T3 builds the namespace is `t3-code-3a340156f79bf892`; run `search({query: "<tool-name>"})` if that call path is missing. The top-level native `subagent` tool is rejected in a T3 thread.
+
 **Delegate by default, and delegate wide.** Run independent units in parallel. Model targets live only in `tools/opencode/delegation-guard/models.ts`; name the role elsewhere and never hard-code a delegate model id or name. Resolve the target with `orchestrator_capabilities` using `search` for the lane.
 
 ## Worker lanes
