@@ -37,7 +37,6 @@ Address the user as Sandeep in replies. Prefer simple systems that solve the rea
 
 ## Shell and secrets
 
-- For multi-line Python or under zsh (e.g. Antigravity), prefer `hcmp internal run-py` or `tools/bin/run-py.sh` from the composed release (or `$SANDY_STACK_REPO/tools/bin/run-py.sh` in a checkout) over inline `-c`.
 - Shell recipes (piped Python through `tools/bin/run-py.sh`, heredoc stdin, `SC2259`; exit code capture; agent prompt construction): `docs/agents/shell-recipes.md`.
 - Never commit credential values, auth files, kubeconfigs, or machine-local tokens into shared repos. Keep them untracked or inside machine-local secret stores.
 - Never edit generated adapter paths (`~/AGENTS.md`, `~/.agents/skills/`, `~/.cursor/rules/`) directly. Whenever you change `sandy-stack` or an overlay, always verify, commit, and push each modified repository (do not leave edits uncommitted or unpushed), then re-run `bin/sandy-stack sync --profile <profile> --apply`.

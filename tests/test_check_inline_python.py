@@ -1,6 +1,6 @@
 """Tests for the inline-Python session check.
 
-The policy routes multi-line Python through `run-py.sh`. A PATH shim would
+Shell recipes route multi-line Python through `run-py.sh`. A PATH shim would
 also block the tools that use `python3 -c` internally, so the check is a
 read-only report over one session's shell calls.
 """
